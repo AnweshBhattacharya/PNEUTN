@@ -8,7 +8,7 @@ import StepPanel from './components/StepPanel/StepPanel'
 import RiemannControls from './components/RiemannControls/RiemannControls'
 import RegionToggle from './components/RegionToggle/RegionToggle'
 import LoadingBar from './components/shared/LoadingBar'
-import { solve as callSolve, riemann as callRiemann, gradient as callGradient, divergence as callDivergence, curl as callCurl, ode as callOde } from './lib/apiClient'
+import { solve as callSolve, riemann as callRiemann, gradient as callGradient, divergence as callDivergence, curl as callCurl, ode as callOde, series as callSeries } from './lib/apiClient'
 import styles from './App.module.css'
 
 const CSS_COLOR_VARS = [
@@ -27,11 +27,13 @@ const EXAMPLE_EXPRS = [
   { label: 'x²y³ ∂/∂x', expr: 'x^2*y^3', wrt: 'x', operation: 'derivative' },
   { label: '∇(x²+y²)', expr: 'x^2+y^2', wrt: 'x', operation: 'gradient' },
   { label: 'dy/dx = xy', expr: 'x*y', wrt: 'x', operation: 'ode' },
+  { label: 'Taylor sin(x)', expr: 'sin(x)', wrt: 'x', operation: 'taylor' },
+  { label: 'Fourier x', expr: 'x', wrt: 'x', operation: 'fourier' },
 ]
 
 let _nextId = 1
 function makeEq(expr = '') {
-  return { id: String(_nextId++), expr, result: null, error: null, suggestion: null, loading: false, isLocal: false, steps: [], numericSample: [], operationType: null, components: [], narration: null }
+  return { id: String(_nextId++), expr, result: null, error: null, suggestion: null, loading: false, isLocal: false, steps: [], numericSample: [], operationType: null, components: [], narration: null, partial_sums: [] }
 }
 
 function SunIcon() {
@@ -121,6 +123,10 @@ export default function App() {
   const [odeSolveData, setOdeSolveData] = useState(null)
   // { rhs: string, wrt: string } — for plotting the slope field
   const [odeVisConfig, setOdeVisConfig] = useState(null)
+
+  // Series (Taylor & Fourier) visualisation config
+  const [seriesVisConfig, setSeriesVisConfig] = useState(null)
+  // { operation: 'taylor'|'fourier', expr: string, partial_sums: [...], activeN: number }
 
 
   // 3D Riemann bars
@@ -256,11 +262,28 @@ export default function App() {
         setOdeSolveData(data)
         setOdeVisConfig({ rhs: params._odeRhs, wrt: params._odeWrt })
         setVectorVisConfig(null)
+        setSeriesVisConfig(null)
+      } else if (params.operation === 'taylor' || params.operation === 'fourier' || params.operation === 'series') {
+        data = await callSeries(params)
+        setOperationMode('series')
+        const ps = data.partial_sums || []
+        const defaultN = ps.length > 0 ? ps.length - 1 : 1
+        setSeriesVisConfig({
+          operation: data.operation_type || params.operation,
+          expr: params.expr,
+          partial_sums: ps,
+          activeN: defaultN,
+          period: data.period,
+          point: data.point,
+        })
+        setVectorVisConfig(null)
+        setOdeVisConfig(null)
       } else {
         data = await callSolve(params)
         setOperationMode('scalar')
         setVectorVisConfig(null)
         setOdeVisConfig(null)
+        setSeriesVisConfig(null)
       }
 
       updateEquation(id, {
@@ -272,6 +295,7 @@ export default function App() {
         operationType: data.operation_type ?? params.operation ?? 'derivative',
         components: data.components ?? [],
         narration: data.narration ?? null,
+        partial_sums: data.partial_sums ?? [],
       })
     } catch (e) {
       const activeExpr = params.expr || (equations.find(eq => eq.id === id)?.expr) || ''
@@ -289,6 +313,10 @@ export default function App() {
     // Update the expr field and clear the error — user can re-click Solve with correct operation
     updateEquation(activeId, { expr: sugg, error: null, suggestion: null })
   }, [activeId, updateEquation])
+
+  const handleSeriesNChange = useCallback((newN) => {
+    setSeriesVisConfig(prev => prev ? { ...prev, activeN: newN } : null)
+  }, [])
 
   const [copiedShare, setCopiedShare] = useState(false)
   const handleShare = useCallback(() => {
@@ -614,6 +642,19 @@ export default function App() {
                     <button className={styles.addCurveBtn} onClick={addEquation}>
                       + Add curve
                     </button>
+                  )}
+                  {seriesVisConfig && (
+                    <div style={{ marginTop: 10, padding: '8px 10px', border: '1px solid #f59e0b', background: 'rgba(245, 158, 11, 0.08)' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 }}>
+                        <span style={{ width: 10, height: 10, background: '#f59e0b', display: 'inline-block' }} />
+                        <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11, fontWeight: 700, color: '#f59e0b', textTransform: 'uppercase' }}>
+                          {seriesVisConfig.operation} Approx (n={seriesVisConfig.activeN})
+                        </span>
+                      </div>
+                      <div style={{ fontFamily: 'var(--font-mono)', fontSize: 10, color: 'var(--content-secondary)', wordBreak: 'break-all' }}>
+                        {seriesVisConfig.partial_sums?.[seriesVisConfig.activeN]?.latex ? `S_${seriesVisConfig.activeN}(x)` : 'Partial sum approximation overlay'}
+                      </div>
+                    </div>
                   )}
                 </div>
 
@@ -981,6 +1022,8 @@ export default function App() {
                   onShowVolumeRevChange={setShowVolumeRev}
                   vectorVisConfig={vectorVisConfig}
                   odeVisConfig={odeVisConfig}
+                  seriesVisConfig={seriesVisConfig}
+                  onSeriesNChange={handleSeriesNChange}
                 />
 
                 {activeEq.numericSample?.length > 0 && (

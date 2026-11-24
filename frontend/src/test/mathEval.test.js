@@ -78,6 +78,43 @@ describe('mathEval', () => {
       expect(unicodeCompiled).not.toBeNull()
       expect(evalAt(unicodeCompiled, { x: 2, a: 3, b: 4, c: 5 })).toBe(25)
     })
+
+    it('compiles and evaluates large expressions exceeding 200 characters', () => {
+      // Long high-order polynomial (> 220 chars)
+      const longExpr = 'x^12 / 479001600 - x^10 / 3628800 + x^8 / 40320 - x^6 / 720 + x^4 / 24 - x^2 / 2 + 1 + 0.05 * sin(10 * x) - 0.02 * cos(20 * x) + 0.01 * x^3 - 0.005 * x^5 + 0.0001 * x^7 - 0.00001 * x^9 + 0.000001 * x^11 - 0.0000001 * x^13'
+      expect(longExpr.length).toBeGreaterThan(200)
+      const compiled = compileExpr(longExpr)
+      expect(compiled).not.toBeNull()
+      const val = evalAt(compiled, { x: 0 })
+      expect(val).toBeCloseTo(0.98, 2)
+
+      // Verify sample1D samples properly on long complex curve
+      const pts = sample1D(longExpr, -2, 2, 50)
+      expect(pts.length).toBe(50)
+      expect(Number.isFinite(pts[25].y)).toBe(true)
+    })
+
+    it('auto-corrects implicit multiplication, assignment prefixes, and LaTeX in mathEval', () => {
+      // Assignment prefix "y = " and implicit multiplication "2x(x+1)"
+      const c1 = compileExpr('y = 2x(x + 1)')
+      expect(c1).not.toBeNull()
+      expect(evalAt(c1, { x: 2 })).toBe(12) // 2*2*(3) = 12
+
+      // Unclosed parentheses
+      const c2 = compileExpr('((x + 1) * (x - 1)')
+      expect(c2).not.toBeNull()
+      expect(evalAt(c2, { x: 3 })).toBe(8) // (4)*(2) = 8
+
+      // Function without parens
+      const c3 = compileExpr('sin x + cos x')
+      expect(c3).not.toBeNull()
+      expect(evalAt(c3, { x: 0 })).toBeCloseTo(1, 5)
+
+      // Subscripted parameter / constant symbols like a_0, c_1
+      const c4 = compileExpr('a_0 + a_1*x + c_1*x^2')
+      expect(c4).not.toBeNull()
+      expect(evalAt(c4, { x: 2, a_0: 1, a_1: 3, c_1: 5 })).toBe(27) // 1 + 6 + 20 = 27
+    })
   })
 
   describe('sample1D', () => {

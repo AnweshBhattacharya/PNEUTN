@@ -111,6 +111,7 @@ const CATEGORIES = [
   { id: 'scalar',       label: 'Scalar' },
   { id: 'vector',       label: 'Vector' },
   { id: 'differential', label: 'ODE' },
+  { id: 'series',       label: 'Series' },
 ]
 
 const OPS_BY_CATEGORY = {
@@ -125,6 +126,10 @@ const OPS_BY_CATEGORY = {
   ],
   differential: [
     { value: 'ode', label: "dy/dx = f" },
+  ],
+  series: [
+    { value: 'taylor',  label: 'Taylor Σ' },
+    { value: 'fourier', label: 'Fourier Σ' },
   ],
 }
 
@@ -168,6 +173,12 @@ export default function EquationInput({ value, onChange, onSolve, loading,
 
   // ── ODE state ─────────────────────────────────────────────────────
   const [odeWrt, setOdeWrt] = useState('x')  // independent variable for ODE
+
+  // ── Series state ───────────────────────────────────────────────────
+  const [taylorPoint, setTaylorPoint] = useState('0')
+  const [taylorOrder, setTaylorOrder] = useState(5)
+  const [fourierPeriod, setFourierPeriod] = useState('pi')
+  const [fourierHarmonics, setFourierHarmonics] = useState(3)
 
   // isComing: true when the current operation has no usable implementation yet.
   // Currently false for all operations — all are implemented.
@@ -449,6 +460,29 @@ export default function EquationInput({ value, onChange, onSolve, loading,
         ode: odeStr,
         _odeRhs: expr,   // pass raw RHS for direction-field visualisation
         _odeWrt: odeWrt,
+      })
+      return
+    }
+
+    // ── Series (Taylor & Fourier) ────────────────────────────────────
+    if (operation === 'taylor' || operation === 'fourier') {
+      if (!mlRef.current) return
+      let expr = normaliseMathExpression(getExpressionValue(mlRef.current) || value || '')
+      const fix = suggestFix(expr)
+      if (fix && fix.fixedExpr) expr = fix.fixedExpr
+      if (!expr.trim()) {
+        setBalanceError(`Enter a function f(x) to expand in ${operation === 'taylor' ? 'Taylor' : 'Fourier'} series.`)
+        return
+      }
+      onSolve?.({
+        operation,
+        series_type: operation,
+        expr,
+        wrt: wrtSequence[0] || 'x',
+        point: taylorPoint,
+        order: taylorOrder,
+        period: fourierPeriod,
+        harmonics: fourierHarmonics,
       })
       return
     }
@@ -860,6 +894,84 @@ export default function EquationInput({ value, onChange, onSolve, loading,
             <div className={styles.inlineRow}>
               <span className={styles.microLabel} style={{ opacity: 0.65 }}>
                 e.g. for dy/d{odeWrt} = {odeWrt}·y, type <code style={{fontFamily:'monospace'}}>{odeWrt}*y</code>
+              </span>
+            </div>
+          </>
+        )}
+
+        {/* ── Series: Taylor ── */}
+        {operation === 'taylor' && (
+          <>
+            <div className={styles.inlineRow}>
+              <span className={styles.microLabel}>Expansion point x₀:</span>
+              <input
+                type="text"
+                className={styles.boundInput}
+                style={{ width: 48, textAlign: 'center' }}
+                value={taylorPoint}
+                onChange={e => setTaylorPoint(e.target.value)}
+                placeholder="0"
+                aria-label="Taylor expansion point x0"
+              />
+              <span className={styles.microLabel} style={{ marginLeft: 10 }}>Order n:</span>
+              <div className={styles.integralCounter}>
+                <button
+                  type="button"
+                  className={styles.microBtn}
+                  disabled={taylorOrder <= 1}
+                  onClick={() => setTaylorOrder(o => Math.max(1, o - 1))}
+                >−</button>
+                <span className={styles.microVal}>{taylorOrder}</span>
+                <button
+                  type="button"
+                  className={styles.microBtn}
+                  disabled={taylorOrder >= 10}
+                  onClick={() => setTaylorOrder(o => Math.min(10, o + 1))}
+                >+</button>
+              </div>
+            </div>
+            <div className={styles.inlineRow}>
+              <span className={styles.microLabel} style={{ opacity: 0.65 }}>
+                Computes P<sub>{taylorOrder}</sub>(x) = ∑ f<sup>(k)</sup>(x₀)/k! · (x − x₀)<sup>k</sup>
+              </span>
+            </div>
+          </>
+        )}
+
+        {/* ── Series: Fourier ── */}
+        {operation === 'fourier' && (
+          <>
+            <div className={styles.inlineRow}>
+              <span className={styles.microLabel}>Period [-L, L] where L =</span>
+              <input
+                type="text"
+                className={styles.boundInput}
+                style={{ width: 54, textAlign: 'center' }}
+                value={fourierPeriod}
+                onChange={e => setFourierPeriod(e.target.value)}
+                placeholder="pi"
+                aria-label="Fourier half-period L"
+              />
+              <span className={styles.microLabel} style={{ marginLeft: 10 }}>Harmonics:</span>
+              <div className={styles.integralCounter}>
+                <button
+                  type="button"
+                  className={styles.microBtn}
+                  disabled={fourierHarmonics <= 1}
+                  onClick={() => setFourierHarmonics(h => Math.max(1, h - 1))}
+                >−</button>
+                <span className={styles.microVal}>{fourierHarmonics}</span>
+                <button
+                  type="button"
+                  className={styles.microBtn}
+                  disabled={fourierHarmonics >= 8}
+                  onClick={() => setFourierHarmonics(h => Math.min(8, h + 1))}
+                >+</button>
+              </div>
+            </div>
+            <div className={styles.inlineRow}>
+              <span className={styles.microLabel} style={{ opacity: 0.65 }}>
+                Computes S<sub>{fourierHarmonics}</sub>(x) = a₀/2 + ∑ [aₙ cos(nπx/L) + bₙ sin(nπx/L)]
               </span>
             </div>
           </>

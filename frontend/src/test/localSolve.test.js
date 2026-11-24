@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { localSolve } from '../lib/localSolve'
+import { localSolve, localSeries } from '../lib/localSolve'
 
 describe('localSolve', () => {
   describe('derivative', () => {
@@ -84,6 +84,39 @@ describe('localSolve', () => {
       expect(res.steps.some(s => s.rule === 'chain_rule')).toBe(true)
       expect(res.steps.some(s => s.rule === 'partial_derivative')).toBe(true)
       expect(res.result_latex).toContain('dt')
+    })
+  })
+
+  describe('localSeries', () => {
+    it('computes Taylor series expansion locally', () => {
+      const res = localSeries({
+        expr: 'exp(x)',
+        series_type: 'taylor',
+        wrt: 'x',
+        point: 0,
+        order: 4,
+      })
+      expect(res._local).toBe(true)
+      expect(res.operation_type).toBe('taylor')
+      expect(res.steps.length).toBeGreaterThanOrEqual(4)
+      expect(res.steps[0].rule).toBe('taylor_term')
+      expect(res.partial_sums.length).toBeGreaterThan(0)
+      expect(res.result_latex).toContain('x')
+    })
+
+    it('computes Fourier series harmonics locally', () => {
+      const res = localSeries({
+        expr: 'x',
+        series_type: 'fourier',
+        wrt: 'x',
+        period: 'pi',
+        harmonics: 3,
+      })
+      expect(res._local).toBe(true)
+      expect(res.operation_type).toBe('fourier')
+      expect(res.steps.some(s => s.rule === 'fourier_a0')).toBe(true)
+      expect(res.steps.some(s => s.rule === 'fourier_harmonic')).toBe(true)
+      expect(res.partial_sums.length).toBeGreaterThan(0)
     })
   })
 

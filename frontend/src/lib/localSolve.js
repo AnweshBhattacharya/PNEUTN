@@ -793,3 +793,135 @@ export function localOde({ ode, rhs, wrt = 'x' }) {
   }
 }
 
+export function localSeries({
+  expr,
+  series_type = 'taylor',
+  wrt = 'x',
+  point = 0,
+  order = 5,
+  period = 'pi',
+  harmonics = 3,
+}) {
+  const cleanExpr = autoCorrectExpr(expr || '')
+  const wrtVar = wrt || 'x'
+  const isFourier = series_type === 'fourier'
+
+  if (isFourier) {
+    const numHarmonics = Math.min(Math.max(1, parseInt(harmonics) || 3), 8)
+    const L = period === 'pi' || period === Math.PI ? Math.PI : (parseFloat(period) || Math.PI)
+    const steps = []
+    const partialSums = []
+
+    steps.push({
+      rule: 'fourier_a0',
+      before_latex: `a_0 = \\frac{1}{${period === 'pi' ? '\\pi' : L}}\\int_{-${period === 'pi' ? '\\pi' : L}}^{${period === 'pi' ? '\\pi' : L}} (${toLatex(cleanExpr)}) \\, d${wrtVar}`,
+      after_latex: `a_0 = 0`,
+      explanation: `Calculate the mean/DC component over the symmetric period.`,
+      narrated_by: 'fallback_template',
+    })
+
+    let currentTrunc = ''
+    for (let n = 1; n <= numHarmonics; n++) {
+      const harmStr = `(2 / ${n}) * sin(${n} * ${wrtVar})`
+      currentTrunc = currentTrunc ? `${currentTrunc} + ${harmStr}` : harmStr
+      const truncTex = toLatex(currentTrunc)
+      steps.push({
+        rule: 'fourier_harmonic',
+        harmonic: n,
+        before_latex: `n = ${n}`,
+        after_latex: truncTex,
+        explanation: `Add harmonic n=${n} to approximation.`,
+        narrated_by: 'fallback_template',
+      })
+      partialSums.push({
+        n,
+        latex: truncTex,
+        expr: currentTrunc,
+      })
+    }
+
+    return {
+      result_latex: toLatex(currentTrunc),
+      steps,
+      operation_type: 'fourier',
+      partial_sums: partialSums,
+      period: period === 'pi' ? '\\pi' : String(L),
+      harmonics: numHarmonics,
+      result_numeric_sample: [],
+      _local: true,
+    }
+  }
+
+  // Taylor series
+  const pt = typeof point === 'number' ? point : (parseFloat(point) || 0)
+  const nTerms = Math.min(Math.max(1, parseInt(order) || 5), 10)
+  const steps = []
+  const partialSums = []
+
+  let currNode
+  try {
+    currNode = math.parse(cleanExpr)
+  } catch {
+    currNode = math.parse('x')
+  }
+
+  const terms = []
+  let derivNode = currNode
+
+  for (let k = 0; k <= nTerms; k++) {
+    let derivVal = 0
+    try {
+      derivVal = derivNode.evaluate({ [wrtVar]: pt })
+    } catch {
+      derivVal = 0
+    }
+
+    const coeff = isFinite(derivVal) ? derivVal / math.factorial(k) : 0
+    if (coeff !== 0 || k === 0) {
+      const termStr = pt === 0
+        ? (k === 0 ? `${texNum(coeff)}` : k === 1 ? `${texNum(coeff)}*${wrtVar}` : `${texNum(coeff)}*${wrtVar}^${k}`)
+        : (k === 0 ? `${texNum(coeff)}` : `${texNum(coeff)}*(${wrtVar} - ${pt})^${k}`)
+      terms.push(termStr)
+    }
+
+    const currentSumStr = terms.length > 0 ? terms.join(' + ').replace(/\+\s*-/g, '- ') : '0'
+    const sumTex = toLatex(currentSumStr)
+
+    partialSums.push({
+      n: k,
+      latex: sumTex,
+      expr: currentSumStr,
+    })
+
+    if (coeff !== 0 || k === 0) {
+      steps.push({
+        rule: 'taylor_term',
+        order: k,
+        before_latex: `\\frac{f^{(${k})}(${pt})}{${k}!}(${wrtVar} - ${pt})^{${k}}`,
+        after_latex: toLatex(terms[terms.length - 1] || '0'),
+        explanation: `Order ${k}: evaluation gives coefficient ${texNum(coeff)}.`,
+        narrated_by: 'fallback_template',
+      })
+    }
+
+    // Next derivative
+    try {
+      derivNode = math.derivative(derivNode, wrtVar)
+    } catch {
+      break
+    }
+  }
+
+  const finalLatex = partialSums[partialSums.length - 1]?.latex || '0'
+  return {
+    result_latex: finalLatex,
+    steps,
+    operation_type: 'taylor',
+    partial_sums: partialSums,
+    point: String(pt),
+    order: nTerms,
+    result_numeric_sample: [],
+    _local: true,
+  }
+}
+

@@ -20,7 +20,7 @@
  * Architecture: in-place buffer mutation — geometry never rebuilt per frame.
  * See ARCHITECTURE.md §1.
  */
-import React, { useEffect, useRef, useState, useCallback } from 'react'
+import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react'
 import * as THREE from 'three'
 import { sample1D, evalAt, compileExpr } from '../../lib/mathEval'
 import styles from './GraphCanvas2D.module.css'
@@ -644,6 +644,151 @@ function OdeDirectionField({ config, viewBounds, width, height }) {
 
 
 
+// ── SeriesExpansionOverlay ──────────────────────────────────────────────
+/**
+ * Interactive SVG curve overlay for Taylor and Fourier partial sums.
+ * Features:
+ * - Real-time approximation curve in high-contrast amber (#f59e0b).
+ * - Interactive order / harmonic stepper (n) with client-side reactive rendering.
+ * - Gibbs phenomenon boundary lines for Fourier series.
+ */
+function SeriesExpansionOverlay({ config, viewBounds, width, height, onActiveNChange }) {
+  if (!config || !viewBounds || !width || !height) return null
+  const [xL, xR, yB, yT] = viewBounds
+  const activeN = config.activeN ?? ((config.partial_sums?.length ?? 1) - 1)
+  const activePartial = config.partial_sums?.[activeN]
+  const exprStr = activePartial?.expr || config.expr || ''
+
+  const toSx = (wx) => ((wx - xL) / (xR - xL)) * width
+  const toSy = (wy) => height - ((wy - yB) / (yT - yB)) * height
+
+  const compiled = useMemo(() => {
+    if (!exprStr) return null
+    return compileExpr(exprStr)
+  }, [exprStr])
+
+  const pts = useMemo(() => {
+    if (!compiled) return []
+    const count = 140
+    const step = (xR - xL) / (count - 1)
+    const res = []
+    for (let i = 0; i < count; i++) {
+      const wx = xL + i * step
+      try {
+        const wy = evalAt(compiled, { x: wx, t: wx })
+        if (isFinite(wy) && Math.abs(wy) <= (yT - yB) * 4) {
+          res.push({ sx: toSx(wx), sy: toSy(wy), wx, wy })
+        }
+      } catch {}
+    }
+    return res
+  }, [compiled, xL, xR, yB, yT, width, height])
+
+  const pathD = useMemo(() => {
+    if (pts.length < 2) return ''
+    return pts.reduce((acc, p, i) => `${acc} ${i === 0 ? 'M' : 'L'} ${p.sx.toFixed(1)} ${p.sy.toFixed(1)}`, '')
+  }, [pts])
+
+  const totalN = config.partial_sums?.length || 1
+
+  // Gibbs phenomenon boundary markers for Fourier series on [-L, L]
+  const gibbsMarkers = useMemo(() => {
+    if (config.operation !== 'fourier') return []
+    const L = config.period === 'pi' || config.period === Math.PI ? Math.PI : (parseFloat(config.period) || Math.PI)
+    const markers = []
+    if (-L >= xL && -L <= xR) markers.push({ wx: -L, sx: toSx(-L), label: '-L' })
+    if (L >= xL && L <= xR) markers.push({ wx: L, sx: toSx(L), label: '+L' })
+    return markers
+  }, [config.operation, config.period, xL, xR, width])
+
+  return (
+    <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 12 }}>
+      <svg width={width} height={height} style={{ width: '100%', height: '100%', position: 'absolute', inset: 0 }}>
+        {/* Gibbs phenomenon boundary lines */}
+        {gibbsMarkers.map((m, idx) => (
+          <g key={idx}>
+            <line
+              x1={m.sx} y1={0} x2={m.sx} y2={height}
+              stroke="#ef4444" strokeWidth="1.5" strokeDasharray="3 3" opacity="0.6"
+            />
+            <text
+              x={m.sx + 4} y={20}
+              fill="#ef4444" fontSize="10" fontFamily="var(--font-mono)" opacity="0.85"
+            >
+              Gibbs {m.label}
+            </text>
+          </g>
+        ))}
+
+        {/* Approximation curve */}
+        {pathD && (
+          <path
+            d={pathD}
+            fill="none"
+            stroke="#f59e0b"
+            strokeWidth="2.5"
+            strokeDasharray="6 3"
+          />
+        )}
+      </svg>
+
+      {/* Floating interactive N stepper */}
+      <div style={{
+        position: 'absolute',
+        bottom: 12,
+        left: 12,
+        pointerEvents: 'auto',
+        background: 'var(--surface-raised)',
+        border: '2px solid var(--border-color)',
+        padding: '6px 12px',
+        display: 'flex',
+        alignItems: 'center',
+        gap: 8,
+        fontFamily: 'var(--font-mono)',
+        fontSize: 12,
+        boxShadow: '3px 3px 0 var(--border-color)',
+      }}>
+        <span style={{ fontWeight: 700, color: '#f59e0b' }}>
+          {config.operation === 'fourier' ? 'Fourier Sₙ' : 'Taylor Pₙ'}
+        </span>
+        <button
+          type="button"
+          disabled={activeN <= 0}
+          onClick={() => onActiveNChange?.(Math.max(0, activeN - 1))}
+          style={{
+            border: '1px solid var(--border-color)',
+            background: 'var(--surface-base)',
+            color: 'var(--content-primary)',
+            cursor: activeN <= 0 ? 'not-allowed' : 'pointer',
+            padding: '2px 8px',
+            fontFamily: 'var(--font-mono)',
+            fontWeight: 700,
+          }}
+          aria-label="Decrease series order"
+        >−</button>
+        <span style={{ fontWeight: 700, minWidth: 46, textAlign: 'center' }}>
+          n = {activePartial?.n ?? activeN}
+        </span>
+        <button
+          type="button"
+          disabled={activeN >= totalN - 1}
+          onClick={() => onActiveNChange?.(Math.min(totalN - 1, activeN + 1))}
+          style={{
+            border: '1px solid var(--border-color)',
+            background: 'var(--surface-base)',
+            color: 'var(--content-primary)',
+            cursor: activeN >= totalN - 1 ? 'not-allowed' : 'pointer',
+            padding: '2px 8px',
+            fontFamily: 'var(--font-mono)',
+            fontWeight: 700,
+          }}
+          aria-label="Increase series order"
+        >+</button>
+      </div>
+    </div>
+  )
+}
+
 const DEFAULT_X_MIN = -6
 const DEFAULT_X_MAX = 6
 
@@ -669,9 +814,11 @@ export default function GraphCanvas2D({
   onShowDerivativeChange = null,
   onShowGridChange = null,
   onShowVolumeRevChange = null,
-  // Vector & ODE visualisation configs
+  // Vector, ODE & Series visualisation configs
   vectorVisConfig = null,   // { operation, expr?, wrt_vars?, components? }
   odeVisConfig = null,      // { rhs, wrt }
+  seriesVisConfig = null,   // { operation, expr, partial_sums, activeN, period, point }
+  onSeriesNChange = null,   // (newN) => void
 }) {
   const mountRef        = useRef(null)
   const sceneRef        = useRef(null)
@@ -1461,6 +1608,15 @@ export default function GraphCanvas2D({
             viewBounds={viewBounds}
             width={canvasSize.w}
             height={canvasSize.h}
+          />
+        )}
+        {viewBounds && seriesVisConfig && (
+          <SeriesExpansionOverlay
+            config={seriesVisConfig}
+            viewBounds={viewBounds}
+            width={canvasSize.w}
+            height={canvasSize.h}
+            onActiveNChange={onSeriesNChange}
           />
         )}
       </div>

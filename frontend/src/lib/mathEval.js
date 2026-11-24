@@ -8,6 +8,7 @@
  */
 import { all, create } from 'mathjs'
 import { normaliseMathExpression } from './mathInput'
+import { autoCorrectExpr } from './smartSyntax'
 
 // The graph compiler receives user input, so do not expose the whole math.js
 // expression language. This follows math.js's security guidance while keeping
@@ -29,16 +30,21 @@ math.import({
 const SAFE_CHARACTERS = /^[0-9a-zA-Z\s+\-*/^().,_]+$/
 const ALLOWED_FUNCTIONS = new Set([
   'sin', 'cos', 'tan', 'sec', 'csc', 'cot',
-  'exp', 'log', 'ln', 'sqrt',
+  'exp', 'log', 'ln', 'sqrt', 'cbrt',
   'asin', 'acos', 'atan', 'sinh', 'cosh', 'tanh',
   'asinh', 'acosh', 'atanh', 'abs', 'sign',
+  'log10', 'log2',
 ])
 const ALLOWED_OPERATORS = new Set(['+', '-', '*', '/', '^'])
 
 function normaliseForEvaluation(exprStr) {
-  let s = normaliseMathExpression(exprStr)
+  let s = normaliseMathExpression(exprStr || '')
     .replace(/\bAbs\s*(?=\()/g, 'abs')
     .replace(/\bln\s*(?=\()/g, 'log')
+
+  // Run autoCorrectExpr so implicit multiplications (2x, x(x+1)), equation prefixes (y =, f(x) =),
+  // and unclosed parentheses are properly auto-corrected
+  s = autoCorrectExpr(s)
 
   // 0a. Collapse MathLive-style spaces: "log _e" → "log_e", "sin ^3" → "sin^3"
   s = s.replace(/\b(log|ln|sin|cos|tan|sec|csc|cot|sinh|cosh|tanh|exp|sqrt)\s+([_^])/g, '$1$2')
@@ -68,9 +74,9 @@ function normaliseForEvaluation(exprStr) {
   }
 
   // 2a. Rewrite trig^N followed by a simple argument without parens:
-  //     e.g. sec^2 2x → (sec(2x))^2, sin^2 x → (sin(x))^2
+  //     e.g. sec^2 2x → (sec(2x))^2, sin^2 x → (sin(x))^2, sec^2 2*x → (sec(2*x))^2
   const funcs = 'sin|cos|tan|sec|csc|cot|sinh|cosh|tanh'
-  s = s.replace(new RegExp(`\\b(${funcs})\\^(\\d+)\\s+([0-9a-zA-Z]+)`, 'g'), '($1($3))^$2')
+  s = s.replace(new RegExp(`\\b(${funcs})\\^(\\d+)\\s+([0-9a-zA-Z*]+)`, 'g'), '($1($3))^$2')
 
   // 2b. Rewrite trig^N(...) -> (trig(...))^N
   const trigRegex = new RegExp(`\\b(${funcs})\\^(\\d+)\\(`)
@@ -99,7 +105,10 @@ function normaliseForEvaluation(exprStr) {
 function isAllowedSymbol(name) {
   // Single-letter variables retain support for graph parameter sliders, while
   // blocking math.js namespace names such as `import` and `createUnit`.
-  return /^[a-zA-Z]$/.test(name) || name === 'pi' || name === 'E' || name === 'e'
+  // Also allow single-letter identifiers with numeric subscripts (e.g., x1, a_0, c_1).
+  return /^[a-zA-Z]$/.test(name) ||
+         /^[a-zA-Z]_?\d+$/.test(name) ||
+         name === 'pi' || name === 'E' || name === 'e' || name === 'PI'
 }
 
 function validateNode(node) {
@@ -128,7 +137,7 @@ function validateNode(node) {
 }
 
 function parseSafeExpression(exprStr) {
-  if (typeof exprStr !== 'string' || exprStr.length > 200) {
+  if (typeof exprStr !== 'string' || exprStr.length > 500) {
     throw new Error('Invalid expression')
   }
   const normalised = normaliseForEvaluation(exprStr)

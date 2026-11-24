@@ -23,7 +23,7 @@ from sympy import (
     Symbol, Add, Mul, Pow, Function,
     sin, cos, tan, exp, log, sqrt,
     asin, acos, atan, sinh, cosh, tanh,
-    Rational, Integer,
+    Rational, Integer, factorial,
 )
 
 from safe_parse import safe_parse, safe_parse_ode, suggest_auto_fix, ExpressionError
@@ -74,7 +74,10 @@ _NARRATION = {
     "gradient_component":   "Partial derivative of the scalar field with respect to {wrt} — treating all other variables as constants.",
     "divergence_sum":       "Divergence: sum the partial derivative of each component with respect to its own variable — ∂P/∂x + ∂Q/∂y + ∂R/∂z.",
     "curl_component":       "Curl component: subtract the cross-partial derivatives — the signed difference of the two off-axis partials.",
-    "simplify":             "Simplify the expression by combining like terms or applying algebraic identities.",
+    # Series expansions
+    "taylor_term":          "Taylor expansion term: compute derivative f^(k)({wrt}), evaluate at the expansion point, and form the term f^(k)(x0)/k! · ({wrt} - x0)^k.",
+    "fourier_a0":           "Fourier constant offset: compute a0 / 2 by integrating f({wrt}) over the symmetric interval [-L, L].",
+    "fourier_harmonic":     "Fourier harmonic component: compute coefficients an and bn for harmonic n, adding its oscillatory contribution to the partial sum.",
 }
 
 def _narrate(rule: str, wrt: str = "x") -> str:
@@ -1018,6 +1021,217 @@ def _numeric_sample(result: sympy.Expr, wrt: Symbol, n: int = 7,
         return samples
 
 
+# ── Series expansions ────────────────────────────────────────────────────────
+
+def _taylor_steps(expr_str: str, wrt_str: str = "x", point_val = 0, order: int = 5) -> dict:
+    if not isinstance(expr_str, str) or not expr_str.strip():
+        return _error("malformed_request", "Field 'expr' is required for Taylor series.", 400)
+
+    try:
+        expr = safe_parse(expr_str)
+    except ExpressionError as e:
+        fix = suggest_auto_fix(expr_str)
+        return _error("parse_error", str(e), 400, suggestion=fix)
+
+    wrt_name = wrt_str if wrt_str in {"x", "y", "z", "t"} else "x"
+    wrt_sym = sympy.Symbol(wrt_name)
+
+    # Safely parse expansion point
+    try:
+        point_expr = safe_parse(str(point_val)) if str(point_val).strip() else sympy.Integer(0)
+    except Exception:
+        point_expr = sympy.Integer(0)
+
+    try:
+        order = int(order)
+        if order < 1:
+            order = 1
+        elif order > 15:
+            order = 15
+    except (ValueError, TypeError):
+        order = 5
+
+    steps = []
+    accum = sympy.Integer(0)
+    partial_sums = []
+
+    try:
+        with calculation_timeout(15):
+            for k in range(order + 1):
+                deriv = diff(expr, wrt_sym, k)
+                val = deriv.subs(wrt_sym, point_expr)
+                term = (val / factorial(k)) * (wrt_sym - point_expr)**k
+                accum = sympy.simplify(accum + term)
+
+                partial_sums.append({
+                    "n": k,
+                    "latex": latex(accum),
+                    "expr": str(accum)
+                })
+
+                if val != 0 or k == 0:
+                    steps.append({
+                        "rule": "taylor_term",
+                        "order": k,
+                        "before_latex": f"\\frac{{f^{{({k})}}({latex(point_expr)})}}{{{k}!}}({latex(wrt_sym)} - {latex(point_expr)})^{{{k}}}",
+                        "after_latex": latex(term),
+                        "explanation": f"Order {k}: f^({k})({latex(point_expr)}) = {latex(val)}, yielding term {latex(term)}.",
+                        "substeps": [
+                            {"label": f"f^({k})({wrt_name})", "value": latex(deriv)},
+                            {"label": f"f^({k})({latex(point_expr)})", "value": latex(val)},
+                            {"label": "term", "value": latex(term)},
+                            {"label": f"P_{{{k}}}({wrt_name})", "value": latex(accum)}
+                        ]
+                    })
+    except ComputationTimeout:
+        return _error("computation_timeout", "Taylor series computation timed out.", 504)
+    except Exception as exc:
+        return _error("internal_error", f"Could not compute Taylor series: {type(exc).__name__}", 500)
+
+    samples = []
+    try:
+        samples = _numeric_sample(accum, wrt_sym, n=7, wrt_name=wrt_name)
+    except Exception:
+        samples = []
+
+    narration = {}
+    try:
+        steps = _gemini_narrate(steps, wrt_name, narration)
+    except Exception:
+        pass
+
+    return _resp(200, {
+        "result_latex": latex(accum),
+        "steps": steps,
+        "operation_type": "taylor",
+        "partial_sums": partial_sums,
+        "point": latex(point_expr),
+        "order": order,
+        "narration": narration,
+        "result_numeric_sample": samples,
+        "summary": f"Taylor series of {expr_str} around {wrt_name} = {latex(point_expr)} up to order {order}."
+    })
+
+
+def _fourier_steps(expr_str: str, wrt_str: str = "x", period_val = "pi", harmonics: int = 3) -> dict:
+    if not isinstance(expr_str, str) or not expr_str.strip():
+        return _error("malformed_request", "Field 'expr' is required for Fourier series.", 400)
+
+    try:
+        expr = safe_parse(expr_str)
+    except ExpressionError as e:
+        fix = suggest_auto_fix(expr_str)
+        return _error("parse_error", str(e), 400, suggestion=fix)
+
+    wrt_name = wrt_str if wrt_str in {"x", "y", "z", "t"} else "x"
+    wrt_sym = sympy.Symbol(wrt_name)
+
+    try:
+        period_expr = safe_parse(str(period_val)) if str(period_val).strip() else sympy.pi
+    except Exception:
+        period_expr = sympy.pi
+
+    try:
+        harmonics = int(harmonics)
+        if harmonics < 1:
+            harmonics = 1
+        elif harmonics > 10:
+            harmonics = 10
+    except (ValueError, TypeError):
+        harmonics = 3
+
+    steps = []
+    partial_sums = []
+
+    try:
+        with calculation_timeout(15):
+            fs = sympy.fourier_series(expr, (wrt_sym, -period_expr, period_expr))
+            a0 = fs.a0
+
+            steps.append({
+                "rule": "fourier_a0",
+                "before_latex": f"a_0 = \\frac{{1}}{{{latex(period_expr)}}}\\int_{{-{latex(period_expr)}}}^{{{latex(period_expr)}}} \\left({latex(expr)}\\right) \\, d{wrt_name}",
+                "after_latex": f"a_0 = {latex(a0)}",
+                "explanation": f"Compute constant offset term a0 = {latex(a0)}.",
+                "substeps": [
+                    {"label": "a0", "value": latex(a0)},
+                    {"label": "a0 / 2", "value": latex(a0 / 2)}
+                ]
+            })
+
+            final_trunc = fs.truncate(harmonics)
+            for n in range(1, harmonics + 1):
+                trunc_n = fs.truncate(n)
+                an_term = fs.an[n - 1]
+                bn_term = fs.bn[n - 1]
+
+                steps.append({
+                    "rule": "fourier_harmonic",
+                    "harmonic": n,
+                    "before_latex": f"n = {n}",
+                    "after_latex": latex(trunc_n),
+                    "explanation": f"Harmonic n={n}: includes {latex(an_term + bn_term)}.",
+                    "substeps": [
+                        {"label": f"harmonic {n}", "value": latex(an_term + bn_term)},
+                        {"label": f"S_{{{n}}}({wrt_name})", "value": latex(trunc_n)}
+                    ]
+                })
+                partial_sums.append({
+                    "n": n,
+                    "latex": latex(trunc_n),
+                    "expr": str(trunc_n)
+                })
+
+    except ComputationTimeout:
+        return _error("computation_timeout", "Fourier series computation timed out.", 504)
+    except Exception as exc:
+        return _error("internal_error", f"Could not compute Fourier series: {type(exc).__name__}", 500)
+
+    samples = []
+    try:
+        samples = _numeric_sample(final_trunc, wrt_sym, n=7, wrt_name=wrt_name)
+    except Exception:
+        samples = []
+
+    narration = {}
+    try:
+        steps = _gemini_narrate(steps, wrt_name, narration)
+    except Exception:
+        pass
+
+    return _resp(200, {
+        "result_latex": latex(final_trunc),
+        "steps": steps,
+        "operation_type": "fourier",
+        "partial_sums": partial_sums,
+        "period": latex(period_expr),
+        "harmonics": harmonics,
+        "narration": narration,
+        "result_numeric_sample": samples,
+        "summary": f"Fourier series of {expr_str} with {harmonics} harmonics on [-{latex(period_expr)}, {latex(period_expr)}]."
+    })
+
+
+def handle_series(body: dict) -> dict:
+    """Handle Taylor/Maclaurin and Fourier series expansion requests."""
+    operation = body.get("operation", "taylor")
+    series_type = body.get("series_type") or operation
+    if series_type == "fourier":
+        return _fourier_steps(
+            expr_str=body.get("expr", ""),
+            wrt_str=body.get("wrt", "x"),
+            period_val=body.get("period", "pi"),
+            harmonics=body.get("harmonics") or body.get("order") or 3,
+        )
+    else:
+        return _taylor_steps(
+            expr_str=body.get("expr", ""),
+            wrt_str=body.get("wrt", "x"),
+            point_val=body.get("point", 0),
+            order=body.get("order", 5),
+        )
+
+
 # ── Error helper ────────────────────────────────────────────────────────────
 
 def _error(code: str, message: str, status: int = 422, suggestion: str = None) -> dict:
@@ -1037,7 +1251,7 @@ def handle(body: dict) -> dict:
     """
     POST /solve
       expr                 string  required (except divergence, curl, ode)
-      operation            string  required  "derivative" | "integral" | "total_derivative" | "gradient" | "divergence" | "curl" | "ode"
+      operation            string  required  "derivative" | "integral" | "total_derivative" | "gradient" | "divergence" | "curl" | "ode" | "taylor" | "fourier" | "series"
       wrt_sequence         list    optional  e.g. ["x", "y"]
       integration_sequence list    optional  e.g. [{"wrt": "x", "bounds": [0, 1]}]
     """
@@ -1048,11 +1262,15 @@ def handle(body: dict) -> dict:
     if operation == "ode" or (ode_input and operation not in ("derivative", "integral", "total_derivative")):
         return handle_ode(body)
 
+    SERIES_OPS = ("taylor", "fourier", "series")
+    if operation in SERIES_OPS:
+        return handle_series(body)
+
     VECTOR_OPS = ("gradient", "divergence", "curl")
-    if operation not in ("derivative", "integral", "total_derivative", "ode") + VECTOR_OPS:
+    if operation not in ("derivative", "integral", "total_derivative", "ode") + VECTOR_OPS + SERIES_OPS:
         return _error(
             "malformed_request",
-            "'operation' must be 'derivative', 'integral', 'total_derivative', 'gradient', 'divergence', 'curl', or 'ode'.",
+            "'operation' must be 'derivative', 'integral', 'total_derivative', 'gradient', 'divergence', 'curl', 'ode', 'taylor', 'fourier', or 'series'.",
             400,
         )
 

@@ -324,7 +324,7 @@ export async function integralOrder({ curve_upper, curve_lower, order }) {
   }
 }
 
-import { localGradient, localDivergence, localCurl, localOde } from './localSolve'
+import { localGradient, localDivergence, localCurl, localOde, localSeries } from './localSolve'
 
 function isUnreachableError(e) {
   return (
@@ -411,6 +411,57 @@ export async function ode({ ode: odeExpr, expr, wrt = 'x' }) {
       if (isUnreachableError(err) || isUnreachableError(e)) {
         console.warn('[apiClient] Backend unreachable — using local ODE solver:', (e || err).message)
         return localOde({ ode: odeExpr, rhs: expr, wrt })
+      }
+      throw e || err
+    }
+  }
+}
+
+/**
+ * POST /solve or /series — compute Taylor or Fourier series expansion.
+ * Payload: { operation: 'taylor'|'fourier'|'series', series_type, expr, wrt, point, order, period, harmonics }
+ */
+export async function series({
+  expr,
+  series_type = 'taylor',
+  operation = 'series',
+  wrt = 'x',
+  point = 0,
+  order = 5,
+  period = 'pi',
+  harmonics = 3,
+}) {
+  const opType = series_type || (operation === 'fourier' ? 'fourier' : 'taylor')
+  if (!BASE_URL) {
+    return localSeries({ expr, series_type: opType, wrt, point, order, period, harmonics })
+  }
+  try {
+    return await post('/solve', {
+      operation: opType,
+      series_type: opType,
+      expr,
+      wrt,
+      point,
+      order,
+      period,
+      harmonics,
+    })
+  } catch (err) {
+    try {
+      return await post('/series', {
+        operation: opType,
+        series_type: opType,
+        expr,
+        wrt,
+        point,
+        order,
+        period,
+        harmonics,
+      })
+    } catch (e) {
+      if (isUnreachableError(err) || isUnreachableError(e)) {
+        console.warn('[apiClient] Backend unreachable — using local series solver:', (e || err).message)
+        return localSeries({ expr, series_type: opType, wrt, point, order, period, harmonics })
       }
       throw e || err
     }

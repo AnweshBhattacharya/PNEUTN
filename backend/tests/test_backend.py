@@ -732,3 +732,69 @@ class TestOde:
         status, body = parse_response(self.handler(event, None))
         assert status == 400
 
+    def test_taylor_series_sin(self):
+        event = make_event("/solve", {
+            "operation": "taylor",
+            "expr": "sin(x)",
+            "wrt": "x",
+            "point": 0,
+            "order": 5,
+        })
+        status, body = parse_response(self.handler(event, None))
+        assert status == 200, body
+        assert body["operation_type"] == "taylor"
+        assert "x^{5}" in body["result_latex"] or "x^5" in body["result_latex"]
+        assert "x^{3}" in body["result_latex"] or "x^3" in body["result_latex"]
+        assert len(body["steps"]) >= 3
+        assert len(body["partial_sums"]) == 6
+        assert len(body["result_numeric_sample"]) > 0
+
+    def test_taylor_series_exp(self):
+        event = make_event("/series", {
+            "series_type": "taylor",
+            "expr": "exp(x)",
+            "wrt": "x",
+            "point": 0,
+            "order": 3,
+        })
+        status, body = parse_response(self.handler(event, None))
+        assert status == 200, body
+        assert body["operation_type"] == "taylor"
+        assert len(body["partial_sums"]) == 4
+
+    def test_fourier_series_x(self):
+        event = make_event("/solve", {
+            "operation": "fourier",
+            "expr": "x",
+            "wrt": "x",
+            "period": "pi",
+            "harmonics": 3,
+        })
+        status, body = parse_response(self.handler(event, None))
+        assert status == 200, body
+        assert body["operation_type"] == "fourier"
+        assert "sin" in body["result_latex"]
+        assert len(body["steps"]) >= 4  # a0 + 3 harmonics
+        assert len(body["partial_sums"]) == 3
+        assert len(body["result_numeric_sample"]) > 0
+
+    def test_fourier_series_endpoint(self):
+        event = make_event("/series", {
+            "series_type": "fourier",
+            "expr": "x^2",
+            "period": "pi",
+            "harmonics": 2,
+        })
+        status, body = parse_response(self.handler(event, None))
+        assert status == 200, body
+        assert body["operation_type"] == "fourier"
+        assert "cos" in body["result_latex"]
+        assert len(body["partial_sums"]) == 2
+
+    def test_series_invalid_expression_rejected(self):
+        event = make_event("/series", {
+            "expr": "__import__('os').system('ls')",
+        })
+        status, body = parse_response(self.handler(event, None))
+        assert status == 400
+

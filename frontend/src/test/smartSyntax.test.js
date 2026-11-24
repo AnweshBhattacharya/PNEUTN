@@ -122,6 +122,18 @@ describe('smartSyntax', () => {
       expect(autoCorrectExpr('∫ x^2')).toBe('x^2')
     })
 
+    it('converts LaTeX fractions and unicode operators in complex formulas', () => {
+      expect(autoCorrectExpr('\\frac{x^2 + 1}{2x}')).toBe('((x^2 + 1)/(2*x))')
+      expect(autoCorrectExpr('2 · x × y − 3')).toBe('2 * x * y - 3')
+      expect(autoCorrectExpr('x² + y³')).toBe('x^2 + y^3')
+    })
+
+    it('handles long complex expressions with length up to 500 chars safely', () => {
+      const longPoly = 'x^10 + 2*x^9 + 3*x^8 + 4*x^7 + 5*x^6 + 6*x^5 + 7*x^4 + 8*x^3 + 9*x^2 + 10*x + 11'
+      expect(validateExpr(longPoly)).toBeNull()
+      expect(autoCorrectExpr(longPoly)).toBe(longPoly)
+    })
+
     it('suggests fix when expression can be corrected', () => {
       const fix = suggestFix('x(x+1)')
       expect(fix).not.toBeNull()

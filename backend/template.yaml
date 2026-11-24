@@ -84,6 +84,11 @@ Resources:
           Properties:
             Path: /vector
             Method: post
+        Series:
+          Type: HttpApi
+          Properties:
+            Path: /series
+            Method: post
         SolveOptions:
           Type: HttpApi
           Properties:
@@ -108,6 +113,11 @@ Resources:
           Type: HttpApi
           Properties:
             Path: /vector
+            Method: options
+        SeriesOptions:
+          Type: HttpApi
+          Properties:
+            Path: /series
             Method: options
 
 Outputs:

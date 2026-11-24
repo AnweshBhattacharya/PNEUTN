@@ -118,7 +118,8 @@ export function autoCorrectExpr(expr) {
   let s = expr.trim()
 
   // 1. Strip equation assignment prefix: e.g. y =, f(x) =, z =, dy/dx =
-  s = s.replace(/^(?:[a-zA-Z](?:\([a-zA-Z\s,]+\))?|d[a-zA-Z]\/d[a-zA-Z])\s*=\s*/, '')
+  // (Only functions/curves y, z, f(x), g(x), dy/dx, keeping generic assignments like a = 2 intact)
+  s = s.replace(/^(?:(?:[yz]|f\([a-zA-Z\s,]+\)|g\([a-zA-Z\s,]+\)|d[a-zA-Z]\/d[a-zA-Z])\s*=\s*)/i, '')
   // Strip trailing = 0
   s = s.replace(/\s*=\s*0\s*$/, '')
 
@@ -150,7 +151,7 @@ export function autoCorrectExpr(expr) {
     'sin', 'cos', 'tan', 'sec', 'csc', 'cot',
     'sinh', 'cosh', 'tanh', 'asinh', 'acosh', 'atanh',
     'asin', 'acos', 'atan',
-    'exp', 'log', 'ln', 'sqrt', 'abs', 'sign',
+    'exp', 'log', 'ln', 'sqrt', 'cbrt', 'abs', 'sign',
   ]
   const funcPattern = funcList.join('|')
 
@@ -172,10 +173,13 @@ export function autoCorrectExpr(expr) {
   // Insert * between ')' and function name: (x+1)sin(x) -> (x+1)*sin(x)
   s = s.replace(new RegExp(`\\)\\s*(${funcPattern})\\b`, 'gi'), ')*$1')
 
+  // Insert * between number (not preceded by ^) and '(': 2(x+1) -> 2*(x+1)
+  s = s.replace(/(?<!\^)(\d)\s*\(/g, '$1*(')
+
   // Insert * between variable and '(' when variable is NOT a math function:
   // e.g. x(x+1) -> x*(x+1), y(1-y) -> y*(1-y)
-  s = s.replace(/([a-zA-Z0-9_]+)\s*\(/g, (m, ident) => {
-    if (funcList.includes(ident.toLowerCase())) return `${ident}(`
+  s = s.replace(/\b([a-zA-Z_][a-zA-Z0-9_]*)\s*\(/g, (m, ident) => {
+    if (funcList.includes(ident.toLowerCase()) || /^log_[a-zA-Z0-9]+$/i.test(ident)) return `${ident}(`
     return `${ident}*(`
   })
 

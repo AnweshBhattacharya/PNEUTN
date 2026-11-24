@@ -95,11 +95,36 @@ export const RULE_BREAKDOWNS = {
   },
   sum_rule_integral: {
     title: 'Linearity of Integration',
-    formula: '\\int \\left[{\\color{#38bdf8} f(x)} + {\\color{#a855f7} g(x)}\\right] dx = \\int {\\color{#38bdf8} f(x)} \\, dx + \\int {\\color{#a855f7} g(x)} \\, dx',
+    formula: '\\int \\left[{\\color{#38bdf8} f(x)} + {\\color{#a855f7} g(x)}\\right] dx = \\int {\\color{#38bdf8} f(x)} \\, dx + \\int {\\color{#a855f7} g(x)}\\right] dx',
     desc: 'Split the integral across addition and integrate each term individually.',
     tokens: [
       { key: 'u', symbol: 'f(x)', color: '#38bdf8', bg: 'rgba(56, 189, 248, 0.12)', border: '#38bdf8', label: 'Integral 1' },
       { key: 'v', symbol: 'g(x)', color: '#a855f7', bg: 'rgba(168, 85, 247, 0.12)', border: '#a855f7', label: 'Integral 2' },
+    ],
+  },
+  taylor_term: {
+    title: 'Taylor Series Term',
+    formula: '\\frac{f^{(k)}(x_0)}{k!}(x - x_0)^k',
+    desc: 'Compute the k-th derivative evaluated at the expansion point x₀ divided by k!.',
+    tokens: [
+      { key: 'deriv', symbol: 'f^(k)(x₀)', color: '#38bdf8', bg: 'rgba(56, 189, 248, 0.12)', border: '#38bdf8', label: 'Derivative at point' },
+      { key: 'term',  symbol: 'Term',       color: '#f59e0b', bg: 'rgba(245, 158, 11, 0.12)', border: '#f59e0b', label: 'Polynomial term' },
+    ],
+  },
+  fourier_a0: {
+    title: 'Fourier Mean Component (a₀)',
+    formula: 'a_0 = \\frac{1}{L}\\int_{-L}^{L} f(x) \\, dx',
+    desc: 'Average DC offset value of f(x) over the periodic interval [-L, L].',
+    tokens: [
+      { key: 'a0', symbol: 'a₀', color: '#34d399', bg: 'rgba(52, 211, 153, 0.12)', border: '#34d399', label: 'DC offset' },
+    ],
+  },
+  fourier_harmonic: {
+    title: 'Fourier Harmonic Component',
+    formula: 'a_n\\cos\\left(\\frac{n\\pi x}{L}\\right) + b_n\\sin\\left(\\frac{n\\pi x}{L}\\right)',
+    desc: 'Frequency harmonic contribution at wave number n.',
+    tokens: [
+      { key: 'harm', symbol: 'Harmonic n', color: '#c084fc', bg: 'rgba(192, 132, 252, 0.12)', border: '#c084fc', label: 'Harmonic wave' },
     ],
   },
 }

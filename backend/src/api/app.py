@@ -113,6 +113,8 @@ def handler(event, context):
             inner = solve.handle_ode(body)
         elif route == "/vector":
             inner = solve.handle_vector(body)
+        elif route == "/series":
+            inner = solve.handle_series(body)
         else:
             return _resp(404, {"error": "not_found",
                                "message": "Unknown API route."})
