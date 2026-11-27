@@ -10,7 +10,7 @@
  */
 import React, { useEffect, useRef, useState, useMemo } from 'react'
 import 'mathlive'
-import { getSuggestions, lastToken, validateExpr, checkBalance, autoCorrectExpr, suggestFix } from '../../lib/smartSyntax'
+import { getSuggestions, lastToken, validateExpr, checkBalance, suggestFix } from '../../lib/smartSyntax'
 import { normaliseMathExpression, extractVariables } from '../../lib/mathInput'
 import styles from './EquationInput.module.css'
 
@@ -112,6 +112,7 @@ const CATEGORIES = [
   { id: 'vector',       label: 'Vector' },
   { id: 'differential', label: 'ODE' },
   { id: 'series',       label: 'Series' },
+  { id: 'solver',       label: 'Solver' },
 ]
 
 const OPS_BY_CATEGORY = {
@@ -130,6 +131,12 @@ const OPS_BY_CATEGORY = {
   series: [
     { value: 'taylor',  label: 'Taylor Σ' },
     { value: 'fourier', label: 'Fourier Σ' },
+  ],
+  solver: [
+    { value: 'roots',   label: 'Roots' },
+    { value: 'system',  label: 'System' },
+    { value: 'laplace', label: 'Laplace ℒ' },
+    { value: 'inverse_laplace', label: 'Inv ℒ⁻¹' },
   ],
 }
 
@@ -179,6 +186,10 @@ export default function EquationInput({ value, onChange, onSolve, loading,
   const [taylorOrder, setTaylorOrder] = useState(5)
   const [fourierPeriod, setFourierPeriod] = useState('pi')
   const [fourierHarmonics, setFourierHarmonics] = useState(3)
+
+  // ── Solver state ────────────────────────────────────────────────────
+  const [solverWrt, setSolverWrt] = useState('x')
+  const [systemEqs, setSystemEqs] = useState(['2*x + y = 5', 'x - 3*y = -1'])
 
   // isComing: true when the current operation has no usable implementation yet.
   // Currently false for all operations — all are implemented.
@@ -483,6 +494,39 @@ export default function EquationInput({ value, onChange, onSolve, loading,
         order: taylorOrder,
         period: fourierPeriod,
         harmonics: fourierHarmonics,
+      })
+      return
+    }
+
+    // ── Solver operations (roots, system, laplace, inverse_laplace) ───
+    if (['roots', 'system', 'laplace', 'inverse_laplace'].includes(operation)) {
+      if (operation === 'system') {
+        const filteredEqs = systemEqs.map(s => s.trim()).filter(Boolean)
+        if (filteredEqs.length === 0) {
+          setBalanceError('Enter at least 1 equation for the system.')
+          return
+        }
+        onSolve?.({
+          operation: 'system',
+          equations: filteredEqs,
+          vars: ['x', 'y'],
+        })
+        return
+      }
+
+      let expr = normaliseMathExpression(getExpressionValue(mlRef.current) || value || '')
+      const fix = suggestFix(expr)
+      if (fix && fix.fixedExpr) expr = fix.fixedExpr
+      if (!expr.trim()) {
+        setBalanceError(`Enter an equation or expression for ${operation}.`)
+        return
+      }
+
+      onSolve?.({
+        operation,
+        expr,
+        wrt: operation === 'laplace' ? 't' : operation === 'inverse_laplace' ? 's' : (solverWrt || 'x'),
+        transform_var: operation === 'laplace' ? 's' : 't',
       })
       return
     }
@@ -975,6 +1019,65 @@ export default function EquationInput({ value, onChange, onSolve, loading,
               </span>
             </div>
           </>
+        )}
+
+        {/* ── Solver: Roots ── */}
+        {operation === 'roots' && (
+          <div className={styles.inlineRow}>
+            <span className={styles.microLabel}>Solve for root:</span>
+            <div className={styles.varPills} role="group" aria-label="Solve variable">
+              {['x', 'y', 't'].map(v => (
+                <button
+                  key={v}
+                  type="button"
+                  className={`${styles.varPill} ${solverWrt === v ? styles.varPillActive : ''}`}
+                  onClick={() => setSolverWrt(v)}
+                  aria-pressed={solverWrt === v}
+                >
+                  {v}
+                </button>
+              ))}
+            </div>
+            <span className={styles.microLabel} style={{ marginLeft: 8, opacity: 0.7 }}>
+              finds {solverWrt} where f({solverWrt}) = 0
+            </span>
+          </div>
+        )}
+
+        {/* ── Solver: Linear System ── */}
+        {operation === 'system' && (
+          <div className={styles.vectorComponents}>
+            <div className={styles.vecCompHeader}>
+              <span className={styles.microLabel}>Linear System: 2 Equations in x, y</span>
+            </div>
+            {systemEqs.map((eqStr, idx) => (
+              <div key={idx} className={styles.vecCompRow}>
+                <span className={styles.vecCompLabel}>Eq {idx + 1}:</span>
+                <input
+                  type="text"
+                  className={styles.vecCompInput}
+                  placeholder={`e.g. ${idx === 0 ? '2*x + y = 5' : 'x - 3*y = -1'}`}
+                  value={eqStr}
+                  onChange={e => {
+                    const val = e.target.value
+                    setSystemEqs(prev => prev.map((s, i) => i === idx ? val : s))
+                  }}
+                  aria-label={`System equation ${idx + 1}`}
+                />
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* ── Solver: Laplace ── */}
+        {(operation === 'laplace' || operation === 'inverse_laplace') && (
+          <div className={styles.inlineRow}>
+            <span className={styles.microLabel}>
+              {operation === 'laplace'
+                ? 'Time domain t ⟶ Frequency domain s  (ℒ{f(t)} = F(s))'
+                : 'Frequency domain s ⟶ Time domain t  (ℒ⁻¹{F(s)} = f(t))'}
+            </span>
+          </div>
         )}
       </div>
 

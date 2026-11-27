@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { localSolve, localSeries } from '../lib/localSolve'
+import { localSolve, localSeries, localSpecialSolve } from '../lib/localSolve'
 
 describe('localSolve', () => {
   describe('derivative', () => {
@@ -117,6 +117,33 @@ describe('localSolve', () => {
       expect(res.steps.some(s => s.rule === 'fourier_a0')).toBe(true)
       expect(res.steps.some(s => s.rule === 'fourier_harmonic')).toBe(true)
       expect(res.partial_sums.length).toBeGreaterThan(0)
+    })
+  })
+
+  describe('localSpecialSolve', () => {
+    it('solves quadratic roots locally', () => {
+      const res = localSpecialSolve({ operation: 'roots', expr: 'x^2 - 4*x - 5 = 0', wrt: 'x' })
+      expect(res._local).toBe(true)
+      expect(res.operation_type).toBe('roots')
+      const numerics = res.roots.map(r => r.numeric).sort((a, b) => a - b)
+      expect(numerics).toEqual([-1, 5])
+      expect(res.result_numeric_sample.length).toBe(2)
+    })
+
+    it('solves linear equation roots locally', () => {
+      const res = localSpecialSolve({ operation: 'roots', expr: '3*x - 12 = 0', wrt: 'x' })
+      expect(res.roots.length).toBe(1)
+      expect(res.roots[0].numeric).toBe(4)
+    })
+
+    it('solves 2x2 linear system and returns intersection point', () => {
+      const res = localSpecialSolve({
+        operation: 'system',
+        equations: ['2*x + y = 5', 'x - 3*y = -1'],
+        vars: ['x', 'y'],
+      })
+      expect(res._local).toBe(true)
+      expect(res.intersection).toEqual({ x: 2, y: 1 })
     })
   })
 

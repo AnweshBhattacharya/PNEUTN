@@ -127,6 +127,55 @@ export const RULE_BREAKDOWNS = {
       { key: 'harm', symbol: 'Harmonic n', color: '#c084fc', bg: 'rgba(192, 132, 252, 0.12)', border: '#c084fc', label: 'Harmonic wave' },
     ],
   },
+  quadratic_formula: {
+    title: 'Quadratic Formula',
+    formula: 'x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}',
+    desc: 'Solve second-degree polynomial equation via discriminant Delta = b² - 4ac.',
+    tokens: [
+      { key: 'disc', symbol: 'Δ', color: '#f59e0b', bg: 'rgba(245, 158, 11, 0.12)', border: '#f59e0b', label: 'Discriminant' },
+      { key: 'root', symbol: 'x', color: '#38bdf8', bg: 'rgba(56, 189, 248, 0.12)', border: '#38bdf8', label: 'Exact root' },
+    ],
+  },
+  linear_isolate: {
+    title: 'Linear Equation',
+    formula: 'ax + b = 0 \\implies x = -\\frac{b}{a}',
+    desc: 'Isolate unknown variable by inverse operations.',
+    tokens: [
+      { key: 'root', symbol: 'x', color: '#34d399', bg: 'rgba(52, 211, 153, 0.12)', border: '#34d399', label: 'Linear solution' },
+    ],
+  },
+  factor_polynomial: {
+    title: 'Factor Polynomial',
+    formula: 'a(x - r_1)(x - r_2)\\cdots = 0',
+    desc: 'Decompose polynomial into linear and irreducible factors.',
+    tokens: [
+      { key: 'factor', symbol: 'Factor', color: '#a855f7', bg: 'rgba(168, 85, 247, 0.12)', border: '#a855f7', label: 'Root factor' },
+    ],
+  },
+  gaussian_elimination: {
+    title: 'Gaussian Elimination',
+    formula: '[A \\mid \\mathbf{b}] \\longrightarrow [I \\mid \\mathbf{x}^*]',
+    desc: 'Row operations to determine the unique solution vector.',
+    tokens: [
+      { key: 'inter', symbol: '(x*, y*)', color: '#2563eb', bg: 'rgba(37, 99, 235, 0.12)', border: '#2563eb', label: 'Intersection' },
+    ],
+  },
+  laplace_definition: {
+    title: 'Laplace Transform',
+    formula: '\\mathcal{L}\\{f(t)\\} = \\int_0^\\infty f(t) e^{-st}\\, dt',
+    desc: 'Integral transformation from time domain t to complex frequency domain s.',
+    tokens: [
+      { key: 'kernel', symbol: 'e^(-st)', color: '#ec4899', bg: 'rgba(236, 72, 153, 0.12)', border: '#ec4899', label: 'Transform kernel' },
+    ],
+  },
+  partial_fractions: {
+    title: 'Partial Fractions',
+    formula: '\\frac{P(s)}{Q(s)} = \\frac{A}{s - a} + \\frac{B}{s - b}',
+    desc: 'Decompose rational transfer function into simpler invertable poles.',
+    tokens: [
+      { key: 'pole', symbol: 'Pole', color: '#f59e0b', bg: 'rgba(245, 158, 11, 0.12)', border: '#f59e0b', label: 'Residue / pole' },
+    ],
+  },
 }
 
 /**

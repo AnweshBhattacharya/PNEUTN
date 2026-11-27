@@ -798,3 +798,73 @@ class TestOde:
         status, body = parse_response(self.handler(event, None))
         assert status == 400
 
+
+class TestSpecialSolve:
+    def setup_method(self):
+        import app as app_module
+        self.handler = app_module.handler
+
+    def test_roots_quadratic(self):
+        event = make_event("/special-solve", {
+            "operation": "roots",
+            "expr": "x^2 - 4*x - 5",
+            "wrt": "x",
+        })
+        status, body = parse_response(self.handler(event, None))
+        assert status == 200, body
+        assert body["operation_type"] == "roots"
+        assert len(body["roots"]) == 2
+        root_vals = [r["exact"] for r in body["roots"]]
+        assert "-1" in root_vals and "5" in root_vals
+        assert any(s["rule"] == "quadratic_formula" for s in body["steps"])
+        assert len(body["result_numeric_sample"]) == 2
+
+    def test_roots_linear(self):
+        event = make_event("/solve", {
+            "operation": "roots",
+            "expr": "3*x - 12 = 0",
+            "wrt": "x",
+        })
+        status, body = parse_response(self.handler(event, None))
+        assert status == 200, body
+        assert body["operation_type"] == "roots"
+        assert len(body["roots"]) == 1
+        assert body["roots"][0]["exact"] == "4"
+
+    def test_system_2x2(self):
+        event = make_event("/special-solve", {
+            "operation": "system",
+            "equations": ["2*x + y = 5", "x - 3*y = -1"],
+            "vars": ["x", "y"],
+        })
+        status, body = parse_response(self.handler(event, None))
+        assert status == 200, body
+        assert body["operation_type"] == "system"
+        assert body["intersection"] is not None
+        assert abs(body["intersection"]["x"] - 2.0) < 1e-4
+        assert abs(body["intersection"]["y"] - 1.0) < 1e-4
+
+    def test_laplace_forward(self):
+        event = make_event("/special-solve", {
+            "operation": "laplace",
+            "expr": "t^2",
+            "wrt": "t",
+            "transform_var": "s",
+        })
+        status, body = parse_response(self.handler(event, None))
+        assert status == 200, body
+        assert body["operation_type"] == "laplace"
+        assert "s" in body["result_latex"]
+
+    def test_laplace_inverse(self):
+        event = make_event("/special-solve", {
+            "operation": "inverse_laplace",
+            "expr": "1 / (s + 3)",
+            "wrt": "s",
+            "transform_var": "t",
+        })
+        status, body = parse_response(self.handler(event, None))
+        assert status == 200, body
+        assert body["operation_type"] == "inverse_laplace"
+        assert "e" in body["result_latex"] or "exp" in body["result_latex"]
+

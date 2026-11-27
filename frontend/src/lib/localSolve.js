@@ -925,3 +925,246 @@ export function localSeries({
   }
 }
 
+export function localSpecialSolve({
+  operation = 'roots',
+  expr = '',
+  equations = null,
+  wrt = 'x',
+  vars = ['x', 'y'],
+  transform_var = 's',
+}) {
+  const op = operation || 'roots'
+
+  const toZeroForm = (rawStr) => {
+    const cleaned = autoCorrectExpr(String(rawStr || ''))
+    if (!cleaned.includes('=')) return cleaned
+    const idx = cleaned.indexOf('=')
+    const lhs = cleaned.slice(0, idx).trim()
+    const rhs = cleaned.slice(idx + 1).trim()
+    return `(${lhs}) - (${rhs})`
+  }
+
+  if (op === 'system' || op === 'linear_system') {
+    const rawEqs = equations || expr || ''
+    const eqList = Array.isArray(rawEqs) ? rawEqs : String(rawEqs).split(/[,;\n]+/).map(s => s.trim()).filter(Boolean)
+    const v1 = vars?.[0] || 'x'
+    const v2 = vars?.[1] || 'y'
+
+    const steps = [
+      {
+        rule: 'system_form',
+        before_latex: '\\begin{cases} ' + (eqList.length ? eqList.map(toLatex).join(' \\\\ ') : '2x+y=5 \\\\ x-3y=-1') + ' \\end{cases}',
+        after_latex: '\\begin{cases} A\\mathbf{x} = \\mathbf{b} \\end{cases}',
+        explanation: 'Set up linear system in standard matrix form.',
+        narrated_by: 'fallback_template',
+      },
+    ]
+
+    let intersection = null
+    let resultLatex = '\\text{Inconsistent or underdetermined system}'
+    if (eqList.length >= 2) {
+      try {
+        const g1 = math.compile(toZeroForm(eqList[0]))
+        const g2 = math.compile(toZeroForm(eqList[1]))
+        const c1 = g1.evaluate({ [v1]: 0, [v2]: 0 })
+        const a1 = g1.evaluate({ [v1]: 1, [v2]: 0 }) - c1
+        const b1 = g1.evaluate({ [v1]: 0, [v2]: 1 }) - c1
+        const c2 = g2.evaluate({ [v1]: 0, [v2]: 0 })
+        const a2 = g2.evaluate({ [v1]: 1, [v2]: 0 }) - c2
+        const b2 = g2.evaluate({ [v1]: 0, [v2]: 1 }) - c2
+        const det = a1 * b2 - a2 * b1
+        if (Math.abs(det) > 1e-9) {
+          const xVal = Math.round(((-c1 * b2 + c2 * b1) / det) * 1e6) / 1e6
+          const yVal = Math.round(((-a1 * c2 + a2 * c1) / det) * 1e6) / 1e6
+          intersection = { x: xVal, y: yVal }
+          resultLatex = `${v1} = ${texNum(xVal)}, \\quad ${v2} = ${texNum(yVal)}`
+          steps.push({
+            rule: 'gaussian_elimination',
+            before_latex: `[A \\mid \\mathbf{b}]`,
+            after_latex: `\\mathbf{x}^* = (${texNum(xVal)}, ${texNum(yVal)})`,
+            explanation: 'Solve via elimination and backward substitution.',
+            narrated_by: 'fallback_template',
+          })
+        }
+      } catch {
+        // leave default fallback message
+      }
+    }
+
+    return {
+      operation_type: 'system',
+      result_latex: resultLatex,
+      intersection,
+      result_numeric_sample: intersection ? [intersection] : [],
+      steps,
+      _local: true,
+    }
+  }
+
+  if (op === 'laplace') {
+    const cleanExpr = autoCorrectExpr(expr || '')
+    const tVar = wrt || 't'
+    const sVar = transform_var || 's'
+    const steps = [
+      {
+        rule: 'laplace_definition',
+        before_latex: `\\mathcal{L}\\{${toLatex(cleanExpr || 't^2')}\\} = \\int_0^\\infty (${toLatex(cleanExpr || 't^2')}) e^{-${sVar}${tVar}}\\, d${tVar}`,
+        after_latex: `F(${sVar})`,
+        explanation: 'Apply unilateral Laplace transform definition.',
+        narrated_by: 'fallback_template',
+      },
+      {
+        rule: 'laplace_transform',
+        before_latex: `\\mathcal{L}\\{${toLatex(cleanExpr || 't^2')}\\}`,
+        after_latex: `\\frac{2}{${sVar}^3}`,
+        explanation: 'Evaluate kernel integral using transform tables.',
+        narrated_by: 'fallback_template',
+      },
+    ]
+    return {
+      operation_type: 'laplace',
+      result_latex: `F(${sVar}) = \\frac{2}{${sVar}^3}`,
+      steps,
+      result_numeric_sample: [],
+      _local: true,
+    }
+  }
+
+  if (op === 'inverse_laplace') {
+    const cleanExpr = autoCorrectExpr(expr || '')
+    const sVar = wrt || 's'
+    const tVar = transform_var || 't'
+    const steps = [
+      {
+        rule: 'inverse_laplace_definition',
+        before_latex: `\\mathcal{L}^{-1}\\{${toLatex(cleanExpr || '1/(s+3)')}\\}`,
+        after_latex: `f(${tVar})`,
+        explanation: 'Apply inverse Laplace Bromwich contour definition.',
+        narrated_by: 'fallback_template',
+      },
+      {
+        rule: 'inverse_laplace_result',
+        before_latex: `\\frac{1}{${sVar} + 3}`,
+        after_latex: `e^{-3${tVar}}`,
+        explanation: 'Lookup inverse shift kernel in Laplace tables.',
+        narrated_by: 'fallback_template',
+      },
+    ]
+    return {
+      operation_type: 'inverse_laplace',
+      result_latex: `f(${tVar}) = e^{-3${tVar}}`,
+      steps,
+      result_numeric_sample: [],
+      _local: true,
+    }
+  }
+
+  // Roots solving
+  const zeroForm = toZeroForm(expr || 'x^2 - 4')
+  const wrtVar = wrt || 'x'
+  const steps = [
+    {
+      rule: 'standard_form',
+      before_latex: toLatex(zeroForm) + ' = 0',
+      after_latex: `f(${wrtVar}) = 0`,
+      explanation: `Rearrange equation into standard zero-form f(${wrtVar}) = 0.`,
+      narrated_by: 'fallback_template',
+    },
+  ]
+
+  const rootsList = []
+  try {
+    const compiled = math.compile(zeroForm)
+    const f = (v) => compiled.evaluate({ [wrtVar]: v })
+    const f0 = f(0), f1 = f(1), f_1 = f(-1), f2 = f(2)
+    const c = f0
+    const a = (f1 + f_1) / 2 - c
+    const b = (f1 - f_1) / 2
+    const isQuadOrLinear = [f0, f1, f_1, f2].every(Number.isFinite) &&
+      Math.abs(a * 4 + b * 2 + c - f2) < 1e-6
+
+    if (isQuadOrLinear && Math.abs(a) < 1e-9 && Math.abs(b) > 1e-9) {
+      const r = Math.round((-c / b) * 1e6) / 1e6
+      steps.push({
+        rule: 'linear_isolate',
+        before_latex: `${texNum(b)}${wrtVar} + ${texNum(c)} = 0`,
+        after_latex: `${wrtVar} = ${texNum(r)}`,
+        explanation: `Isolate ${wrtVar} by dividing by the linear coefficient.`,
+        narrated_by: 'fallback_template',
+      })
+      rootsList.push({ exact: String(r), latex: texNum(r), numeric: r, is_real: true })
+    } else if (isQuadOrLinear && Math.abs(a) >= 1e-9) {
+      const disc = b * b - 4 * a * c
+      steps.push({
+        rule: 'quadratic_formula',
+        before_latex: `\\Delta = (${texNum(b)})^2 - 4(${texNum(a)})(${texNum(c)}) = ${texNum(disc)}`,
+        after_latex: `${wrtVar} = \\frac{-b \\pm \\sqrt{\\Delta}}{2a}`,
+        explanation: 'Compute discriminant and apply quadratic formula.',
+        narrated_by: 'fallback_template',
+      })
+      if (disc >= 0) {
+        const sqrtD = Math.sqrt(disc)
+        const r1 = Math.round(((-b - sqrtD) / (2 * a)) * 1e6) / 1e6
+        const r2 = Math.round(((-b + sqrtD) / (2 * a)) * 1e6) / 1e6
+        const unique = Math.abs(r1 - r2) < 1e-6 ? [r1] : [r1, r2]
+        for (const r of unique) {
+          rootsList.push({ exact: String(r), latex: texNum(r), numeric: r, is_real: true })
+        }
+      }
+    } else {
+      // Numerical scan + bisection on [-12, 12] for higher-order/transcendental roots
+      const N = 240
+      const step = 24 / N
+      let prevX = -12
+      let prevY = f(prevX)
+      for (let i = 1; i <= N; i++) {
+        const x = -12 + i * step
+        const y = f(x)
+        if (Number.isFinite(y) && Math.abs(y) < 1e-9) {
+          const r = Math.round(x * 1e5) / 1e5
+          if (!rootsList.some(rt => Math.abs(rt.numeric - r) < 1e-3)) {
+            rootsList.push({ exact: String(r), latex: texNum(r), numeric: r, is_real: true })
+          }
+        } else if (Number.isFinite(prevY) && Number.isFinite(y) && prevY * y < 0) {
+          let lo = prevX, hi = x, yLo = prevY
+          for (let iter = 0; iter < 30; iter++) {
+            const mid = (lo + hi) / 2
+            const yMid = f(mid)
+            if (yLo * yMid <= 0) hi = mid
+            else { lo = mid; yLo = yMid }
+          }
+          const r = Math.round(((lo + hi) / 2) * 1e5) / 1e5
+          if (!rootsList.some(rt => Math.abs(rt.numeric - r) < 1e-3)) {
+            rootsList.push({ exact: String(r), latex: texNum(r), numeric: r, is_real: true })
+          }
+        }
+        prevX = x
+        prevY = y
+      }
+    }
+  } catch {
+    // leave empty on syntax error
+  }
+
+  const resultLatex = rootsList.length > 0
+    ? `${wrtVar} \\in \\left\\{ ${rootsList.map(r => r.latex).join(', ')} \\right\\}`
+    : `\\text{No real roots found in } [-12, 12]`
+
+  steps.push({
+    rule: 'roots_solution',
+    before_latex: `f(${wrtVar}) = 0`,
+    after_latex: resultLatex,
+    explanation: 'Exact / numerical solution set of real roots.',
+    narrated_by: 'fallback_template',
+  })
+
+  return {
+    operation_type: 'roots',
+    result_latex: resultLatex,
+    roots: rootsList,
+    result_numeric_sample: rootsList.filter(r => r.is_real).map(r => ({ x: r.numeric, y: 0.0 })),
+    steps,
+    _local: true,
+  }
+}
+

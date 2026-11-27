@@ -11,7 +11,7 @@
  *   - CORS errors and 4xx/5xx responses are surfaced as ApiError — they should
  *     not be silently swallowed, they indicate a real configuration problem.
  */
-import { localSolve } from './localSolve'
+import { localSolve, localGradient, localDivergence, localCurl, localOde, localSeries, localSpecialSolve } from './localSolve'
 
 const BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '')
 
@@ -324,8 +324,6 @@ export async function integralOrder({ curve_upper, curve_lower, order }) {
   }
 }
 
-import { localGradient, localDivergence, localCurl, localOde, localSeries } from './localSolve'
-
 function isUnreachableError(e) {
   return (
     e.name === 'AbortError' ||
@@ -462,6 +460,36 @@ export async function series({
       if (isUnreachableError(err) || isUnreachableError(e)) {
         console.warn('[apiClient] Backend unreachable — using local series solver:', (e || err).message)
         return localSeries({ expr, series_type: opType, wrt, point, order, period, harmonics })
+      }
+      throw e || err
+    }
+  }
+}
+
+/**
+ * POST /special-solve or /solve for roots, linear systems, and Laplace transforms.
+ */
+export async function specialSolve({
+  operation = 'roots',
+  expr = '',
+  equations = null,
+  wrt = 'x',
+  vars = ['x', 'y'],
+  transform_var = 's',
+}) {
+  const payload = { operation, expr, equations, wrt, vars, transform_var }
+  if (!BASE_URL) {
+    return localSpecialSolve(payload)
+  }
+  try {
+    return await post('/solve', payload)
+  } catch (err) {
+    try {
+      return await post('/special-solve', payload)
+    } catch (e) {
+      if (isUnreachableError(err) || isUnreachableError(e)) {
+        console.warn('[apiClient] Backend unreachable — using local special solver:', (e || err).message)
+        return localSpecialSolve(payload)
       }
       throw e || err
     }

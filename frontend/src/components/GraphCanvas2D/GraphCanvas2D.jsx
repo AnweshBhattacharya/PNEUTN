@@ -653,22 +653,19 @@ function OdeDirectionField({ config, viewBounds, width, height }) {
  * - Gibbs phenomenon boundary lines for Fourier series.
  */
 function SeriesExpansionOverlay({ config, viewBounds, width, height, onActiveNChange }) {
-  if (!config || !viewBounds || !width || !height) return null
-  const [xL, xR, yB, yT] = viewBounds
-  const activeN = config.activeN ?? ((config.partial_sums?.length ?? 1) - 1)
-  const activePartial = config.partial_sums?.[activeN]
-  const exprStr = activePartial?.expr || config.expr || ''
-
-  const toSx = (wx) => ((wx - xL) / (xR - xL)) * width
-  const toSy = (wy) => height - ((wy - yB) / (yT - yB)) * height
+  const valid = Boolean(config && viewBounds && width && height)
+  const [xL, xR, yB, yT] = viewBounds || [0, 1, 0, 1]
+  const activeN = config ? (config.activeN ?? ((config.partial_sums?.length ?? 1) - 1)) : 0
+  const activePartial = config?.partial_sums?.[activeN]
+  const exprStr = activePartial?.expr || config?.expr || ''
 
   const compiled = useMemo(() => {
-    if (!exprStr) return null
+    if (!valid || !exprStr) return null
     return compileExpr(exprStr)
-  }, [exprStr])
+  }, [valid, exprStr])
 
   const pts = useMemo(() => {
-    if (!compiled) return []
+    if (!valid || !compiled) return []
     const count = 140
     const step = (xR - xL) / (count - 1)
     const res = []
@@ -677,29 +674,32 @@ function SeriesExpansionOverlay({ config, viewBounds, width, height, onActiveNCh
       try {
         const wy = evalAt(compiled, { x: wx, t: wx })
         if (isFinite(wy) && Math.abs(wy) <= (yT - yB) * 4) {
-          res.push({ sx: toSx(wx), sy: toSy(wy), wx, wy })
+          const sx = ((wx - xL) / (xR - xL)) * width
+          const sy = height - ((wy - yB) / (yT - yB)) * height
+          res.push({ sx, sy, wx, wy })
         }
       } catch {}
     }
     return res
-  }, [compiled, xL, xR, yB, yT, width, height])
+  }, [valid, compiled, xL, xR, yB, yT, width, height])
 
   const pathD = useMemo(() => {
     if (pts.length < 2) return ''
     return pts.reduce((acc, p, i) => `${acc} ${i === 0 ? 'M' : 'L'} ${p.sx.toFixed(1)} ${p.sy.toFixed(1)}`, '')
   }, [pts])
 
-  const totalN = config.partial_sums?.length || 1
-
   // Gibbs phenomenon boundary markers for Fourier series on [-L, L]
   const gibbsMarkers = useMemo(() => {
-    if (config.operation !== 'fourier') return []
+    if (!valid || config?.operation !== 'fourier') return []
     const L = config.period === 'pi' || config.period === Math.PI ? Math.PI : (parseFloat(config.period) || Math.PI)
     const markers = []
-    if (-L >= xL && -L <= xR) markers.push({ wx: -L, sx: toSx(-L), label: '-L' })
-    if (L >= xL && L <= xR) markers.push({ wx: L, sx: toSx(L), label: '+L' })
+    if (-L >= xL && -L <= xR) markers.push({ wx: -L, sx: ((-L - xL) / (xR - xL)) * width, label: '-L' })
+    if (L >= xL && L <= xR) markers.push({ wx: L, sx: ((L - xL) / (xR - xL)) * width, label: '+L' })
     return markers
-  }, [config.operation, config.period, xL, xR, width])
+  }, [valid, config?.operation, config?.period, xL, xR, width])
+
+  if (!valid) return null
+  const totalN = config.partial_sums?.length || 1
 
   return (
     <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 12 }}>
@@ -789,6 +789,96 @@ function SeriesExpansionOverlay({ config, viewBounds, width, height, onActiveNCh
   )
 }
 
+/**
+ * SolverOverlay:
+ * - Plots root markers (dots on the x-axis) with exact coordinates.
+ * - Plots system intersection point (target crosshairs).
+ */
+function SolverOverlay({ solverData, viewBounds, width, height }) {
+  if (!solverData || !viewBounds || !width || !height) return null
+  const [xL, xR, yB, yT] = viewBounds
+
+  const toSx = (wx) => ((wx - xL) / (xR - xL)) * width
+  const toSy = (wy) => height - ((wy - yB) / (yT - yB)) * height
+
+  const realRoots = (solverData.roots || [])
+    .filter(r => r.is_real && r.numeric != null && r.numeric >= xL && r.numeric <= xR)
+
+  const intersection = solverData.intersection &&
+    solverData.intersection.x >= xL && solverData.intersection.x <= xR &&
+    solverData.intersection.y >= yB && solverData.intersection.y <= yT
+      ? solverData.intersection
+      : null
+
+  if (realRoots.length === 0 && !intersection) return null
+
+  return (
+    <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 13 }}>
+      <svg width={width} height={height} style={{ width: '100%', height: '100%', position: 'absolute', inset: 0 }}>
+        {/* Real roots markers on x-axis (y = 0) */}
+        {realRoots.map((r, idx) => {
+          const sx = toSx(r.numeric)
+          const sy = toSy(0)
+          return (
+            <g key={idx}>
+              <line x1={sx} y1={sy - 10} x2={sx} y2={sy + 10} stroke="#ef4444" strokeWidth="2" />
+              <circle cx={sx} cy={sy} r="5" fill="#ef4444" stroke="#ffffff" strokeWidth="1.5" />
+              <text
+                x={sx}
+                y={sy - 14}
+                fill="#ef4444"
+                fontSize="11"
+                fontWeight="700"
+                fontFamily="var(--font-mono)"
+                textAnchor="middle"
+              >
+                x={r.numeric}
+              </text>
+            </g>
+          )
+        })}
+
+        {/* System intersection point */}
+        {intersection && (
+          <g>
+            <circle cx={toSx(intersection.x)} cy={toSy(intersection.y)} r="6" fill="#2563eb" stroke="#ffffff" strokeWidth="2" />
+            <line
+              x1={toSx(intersection.x)}
+              y1={0}
+              x2={toSx(intersection.x)}
+              y2={height}
+              stroke="#2563eb"
+              strokeWidth="1.5"
+              strokeDasharray="4 4"
+              opacity="0.6"
+            />
+            <line
+              x1={0}
+              y1={toSy(intersection.y)}
+              x2={width}
+              y2={toSy(intersection.y)}
+              stroke="#2563eb"
+              strokeWidth="1.5"
+              strokeDasharray="4 4"
+              opacity="0.6"
+            />
+            <text
+              x={toSx(intersection.x) + 8}
+              y={toSy(intersection.y) - 8}
+              fill="#2563eb"
+              fontSize="11"
+              fontWeight="700"
+              fontFamily="var(--font-mono)"
+            >
+              ({intersection.x}, {intersection.y})
+            </text>
+          </g>
+        )}
+      </svg>
+    </div>
+  )
+}
+
 const DEFAULT_X_MIN = -6
 const DEFAULT_X_MAX = 6
 
@@ -819,6 +909,7 @@ export default function GraphCanvas2D({
   odeVisConfig = null,      // { rhs, wrt }
   seriesVisConfig = null,   // { operation, expr, partial_sums, activeN, period, point }
   onSeriesNChange = null,   // (newN) => void
+  solverData = null,        // { operation_type: 'roots'|'system', roots?, intersection? }
 }) {
   const mountRef        = useRef(null)
   const sceneRef        = useRef(null)
@@ -1617,6 +1708,14 @@ export default function GraphCanvas2D({
             width={canvasSize.w}
             height={canvasSize.h}
             onActiveNChange={onSeriesNChange}
+          />
+        )}
+        {viewBounds && solverData && (
+          <SolverOverlay
+            solverData={solverData}
+            viewBounds={viewBounds}
+            width={canvasSize.w}
+            height={canvasSize.h}
           />
         )}
       </div>

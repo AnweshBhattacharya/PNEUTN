@@ -8,7 +8,7 @@ import StepPanel from './components/StepPanel/StepPanel'
 import RiemannControls from './components/RiemannControls/RiemannControls'
 import RegionToggle from './components/RegionToggle/RegionToggle'
 import LoadingBar from './components/shared/LoadingBar'
-import { solve as callSolve, riemann as callRiemann, gradient as callGradient, divergence as callDivergence, curl as callCurl, ode as callOde, series as callSeries } from './lib/apiClient'
+import { solve as callSolve, riemann as callRiemann, gradient as callGradient, divergence as callDivergence, curl as callCurl, ode as callOde, series as callSeries, specialSolve as callSpecialSolve } from './lib/apiClient'
 import styles from './App.module.css'
 
 const CSS_COLOR_VARS = [
@@ -114,19 +114,18 @@ export default function App() {
   // 'scalar' | 'vector_gradient' | 'vector_divergence' | 'vector_curl' | 'ode'
   const [operationMode, setOperationMode] = useState('scalar')
 
-  // Last vector solve result for canvas visualisation
-  const [vectorSolveData, setVectorSolveData] = useState(null)
-  // { operation: 'gradient'|'divergence'|'curl', components: [...], expr, wrt_vars }
+  // Vector, ODE, Series & Solver visualisation configs
   const [vectorVisConfig, setVectorVisConfig] = useState(null)
 
-  // Last ODE solve data for direction-field canvas
-  const [odeSolveData, setOdeSolveData] = useState(null)
   // { rhs: string, wrt: string } — for plotting the slope field
   const [odeVisConfig, setOdeVisConfig] = useState(null)
 
   // Series (Taylor & Fourier) visualisation config
   const [seriesVisConfig, setSeriesVisConfig] = useState(null)
   // { operation: 'taylor'|'fourier', expr: string, partial_sums: [...], activeN: number }
+
+  // Special solver (roots, system, Laplace) result for root/intersection overlays
+  const [solverData, setSolverData] = useState(null)
 
 
   // 3D Riemann bars
@@ -241,28 +240,31 @@ export default function App() {
       if (params.operation === 'gradient') {
         data = await callGradient({ expr: params.expr, wrt_vars: params.wrt_vars })
         setOperationMode('vector_gradient')
-        setVectorSolveData(data)
         setVectorVisConfig({ operation: 'gradient', expr: params.expr, wrt_vars: params.wrt_vars })
         setOdeVisConfig(null)
+        setSeriesVisConfig(null)
+        setSolverData(null)
       } else if (params.operation === 'divergence') {
         data = await callDivergence({ components: params.components })
         setOperationMode('vector_divergence')
-        setVectorSolveData(data)
         setVectorVisConfig({ operation: 'divergence', components: params.components })
         setOdeVisConfig(null)
+        setSeriesVisConfig(null)
+        setSolverData(null)
       } else if (params.operation === 'curl') {
         data = await callCurl({ components: params.components })
         setOperationMode('vector_curl')
-        setVectorSolveData(data)
         setVectorVisConfig({ operation: 'curl', components: params.components })
         setOdeVisConfig(null)
+        setSeriesVisConfig(null)
+        setSolverData(null)
       } else if (params.operation === 'ode') {
         data = await callOde({ ode: params.ode })
         setOperationMode('ode')
-        setOdeSolveData(data)
         setOdeVisConfig({ rhs: params._odeRhs, wrt: params._odeWrt })
         setVectorVisConfig(null)
         setSeriesVisConfig(null)
+        setSolverData(null)
       } else if (params.operation === 'taylor' || params.operation === 'fourier' || params.operation === 'series') {
         data = await callSeries(params)
         setOperationMode('series')
@@ -278,12 +280,21 @@ export default function App() {
         })
         setVectorVisConfig(null)
         setOdeVisConfig(null)
+        setSolverData(null)
+      } else if (['roots', 'system', 'laplace', 'inverse_laplace', 'polynomial', 'equation', 'linear_system'].includes(params.operation)) {
+        data = await callSpecialSolve(params)
+        setOperationMode('solver')
+        setSolverData(data)
+        setVectorVisConfig(null)
+        setOdeVisConfig(null)
+        setSeriesVisConfig(null)
       } else {
         data = await callSolve(params)
         setOperationMode('scalar')
         setVectorVisConfig(null)
         setOdeVisConfig(null)
         setSeriesVisConfig(null)
+        setSolverData(null)
       }
 
       updateEquation(id, {
@@ -296,6 +307,8 @@ export default function App() {
         components: data.components ?? [],
         narration: data.narration ?? null,
         partial_sums: data.partial_sums ?? [],
+        roots: data.roots ?? [],
+        intersection: data.intersection ?? null,
       })
     } catch (e) {
       const activeExpr = params.expr || (equations.find(eq => eq.id === id)?.expr) || ''
@@ -1024,6 +1037,7 @@ export default function App() {
                   odeVisConfig={odeVisConfig}
                   seriesVisConfig={seriesVisConfig}
                   onSeriesNChange={handleSeriesNChange}
+                  solverData={solverData}
                 />
 
                 {activeEq.numericSample?.length > 0 && (

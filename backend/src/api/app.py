@@ -115,6 +115,8 @@ def handler(event, context):
             inner = solve.handle_vector(body)
         elif route == "/series":
             inner = solve.handle_series(body)
+        elif route in ("/special-solve", "/equation-solve"):
+            inner = solve.handle_special_solve(body)
         else:
             return _resp(404, {"error": "not_found",
                                "message": "Unknown API route."})

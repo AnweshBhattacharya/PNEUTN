@@ -15,6 +15,7 @@ import json
 import logging
 import math
 import os
+import re
 import time
 import sympy
 from sympy.core.sympify import SympifyError
@@ -24,6 +25,7 @@ from sympy import (
     sin, cos, tan, exp, log, sqrt,
     asin, acos, atan, sinh, cosh, tanh,
     Rational, Integer, factorial,
+    Poly, linsolve,
 )
 
 from safe_parse import safe_parse, safe_parse_ode, suggest_auto_fix, ExpressionError
@@ -1212,6 +1214,306 @@ def _fourier_steps(expr_str: str, wrt_str: str = "x", period_val = "pi", harmoni
     })
 
 
+def _roots_steps(expr_str: str, wrt_str: str = "x") -> dict:
+    if not expr_str or not str(expr_str).strip():
+        return _error("invalid_request", "Missing equation expression to solve.")
+    
+    clean_wrt = wrt_str if wrt_str in {"x", "y", "z", "t", "u", "v", "w", "s"} else "x"
+    sym_var = symbols(clean_wrt)
+    raw = str(expr_str).strip()
+    
+    if "=" in raw:
+        parts = raw.split("=", 1)
+        lhs = safe_parse(parts[0].strip())
+        rhs = safe_parse(parts[1].strip())
+        sym_expr = lhs - rhs
+    else:
+        sym_expr = safe_parse(raw)
+        
+    steps = [
+        {
+            "step": 1,
+            "rule": "standard_form",
+            "latex": f"{latex(sym_expr)} = 0",
+            "description": f"Rearrange the equation into standard form f({clean_wrt}) = 0.",
+        }
+    ]
+    
+    is_poly = False
+    deg = None
+    try:
+        p = Poly(sym_expr, sym_var)
+        is_poly = True
+        deg = p.degree()
+    except Exception:
+        pass
+        
+    if is_poly and deg == 1:
+        coeffs = p.all_coeffs()
+        a, b = coeffs[0], coeffs[1]
+        steps.append({
+            "step": 2,
+            "rule": "linear_isolate",
+            "latex": f"{latex(a)}\\cdot {clean_wrt} = -({latex(b)}) \\implies {clean_wrt} = -\\frac{{{latex(b)}}}{{{latex(a)}}}",
+            "description": f"Isolate variable {clean_wrt} by subtracting the constant and dividing by the leading coefficient.",
+        })
+    elif is_poly and deg == 2:
+        coeffs = p.all_coeffs()
+        a, b, c = coeffs[0], coeffs[1], coeffs[2]
+        disc = b**2 - 4*a*c
+        steps.append({
+            "step": 2,
+            "rule": "quadratic_formula",
+            "latex": f"\\Delta = b^2 - 4ac = ({latex(b)})^2 - 4({latex(a)})({latex(c)}) = {latex(disc)}",
+            "description": f"Calculate discriminant \\Delta = b^2 - 4ac to determine nature of roots.",
+        })
+        steps.append({
+            "step": 3,
+            "rule": "quadratic_roots",
+            "latex": f"{clean_wrt} = \\frac{{-({latex(b)}) \\pm \\sqrt{{{latex(disc)}}}}}{{2({latex(a)})}}",
+            "description": "Apply quadratic formula to obtain exact solutions.",
+        })
+    elif is_poly and deg > 2:
+        try:
+            factored = sympy.factor(sym_expr)
+            if factored != sym_expr:
+                steps.append({
+                    "step": 2,
+                    "rule": "factor_polynomial",
+                    "latex": f"{latex(factored)} = 0",
+                    "description": "Factor the polynomial into lower-degree components.",
+                })
+        except Exception:
+            pass
+            
+    raw_sols = sympy.solve(sym_expr, sym_var)
+    if not isinstance(raw_sols, list):
+        raw_sols = [raw_sols]
+        
+    roots_list = []
+    numeric_samples = []
+    for sol in raw_sols:
+        exact_str = str(sol)
+        sol_latex = latex(sol)
+        num_val = None
+        is_real_val = False
+        try:
+            val_eval = sol.evalf()
+            if val_eval.is_real:
+                is_real_val = True
+                f_val = float(val_eval)
+                if math.isfinite(f_val):
+                    num_val = round(f_val, 6)
+                    numeric_samples.append({"x": num_val, "y": 0.0})
+        except Exception:
+            pass
+        roots_list.append({
+            "exact": exact_str,
+            "latex": sol_latex,
+            "numeric": num_val,
+            "is_real": is_real_val,
+        })
+        
+    if roots_list:
+        sols_str = ", ".join(r["latex"] for r in roots_list)
+        result_latex = f"{clean_wrt} \\in \\left\\{{ {sols_str} \\right\\}}"
+    else:
+        result_latex = "\\text{No solutions found}"
+        
+    steps.append({
+        "step": len(steps) + 1,
+        "rule": "roots_solution",
+        "latex": result_latex,
+        "description": f"Complete solution set for {clean_wrt}.",
+    })
+    
+    return _resp(200, {
+        "operation_type": "roots",
+        "result_latex": result_latex,
+        "roots": roots_list,
+        "result_numeric_sample": numeric_samples,
+        "steps": steps,
+        "summary": f"Solved {expr_str} for {clean_wrt}: {len(roots_list)} solution(s) found.",
+    })
+
+
+def _system_steps(equations_input, vars_list=None) -> dict:
+    if isinstance(equations_input, str):
+        eq_strings = [s.strip() for s in re.split(r'[,;\n]+', equations_input) if s.strip()]
+    elif isinstance(equations_input, list):
+        eq_strings = [str(s).strip() for s in equations_input if str(s).strip()]
+    else:
+        return _error("invalid_request", "'equations' must be a list of equation strings or a separated string.")
+        
+    if not eq_strings:
+        return _error("invalid_request", "No equations provided.")
+        
+    if vars_list and isinstance(vars_list, list):
+        var_names = [v for v in vars_list if isinstance(v, str) and v in {"x", "y", "z", "t", "u", "v", "w"}]
+    else:
+        var_names = ["x", "y"] if len(eq_strings) <= 2 else ["x", "y", "z"]
+    sym_vars = [symbols(v) for v in var_names]
+    
+    eq_exprs = []
+    for eq_str in eq_strings:
+        if "=" in eq_str:
+            lhs_str, rhs_str = eq_str.split("=", 1)
+            lhs = safe_parse(lhs_str.strip())
+            rhs = safe_parse(rhs_str.strip())
+            eq_exprs.append(lhs - rhs)
+        else:
+            eq_exprs.append(safe_parse(eq_str.strip()))
+            
+    steps = [
+        {
+            "step": 1,
+            "rule": "system_form",
+            "latex": "\\begin{cases} " + " \\\\ ".join(f"{latex(eq)} = 0" for eq in eq_exprs) + " \\end{cases}",
+            "description": "Formulate linear system in standard form A x = b.",
+        }
+    ]
+    
+    sol_set = sympy.linsolve(eq_exprs, sym_vars)
+    sols = list(sol_set)
+    intersection = None
+    numeric_samples = []
+    
+    if sols:
+        sol_tuple = sols[0]
+        sol_latex_parts = [f"{var_names[i]} = {latex(sol_tuple[i])}" for i in range(len(var_names))]
+        result_latex = ", \\quad ".join(sol_latex_parts)
+        
+        if len(var_names) == 2:
+            try:
+                x_num = float(sol_tuple[0].evalf())
+                y_num = float(sol_tuple[1].evalf())
+                if math.isfinite(x_num) and math.isfinite(y_num):
+                    intersection = {"x": round(x_num, 4), "y": round(y_num, 4)}
+                    numeric_samples = [intersection]
+            except Exception:
+                pass
+                
+        steps.append({
+            "step": 2,
+            "rule": "gaussian_elimination",
+            "latex": f"\\mathbf{{x}}^* = \\left({', '.join(latex(s) for s in sol_tuple)}\\right)",
+            "description": "Solve via elimination and backward substitution.",
+        })
+    else:
+        result_latex = "\\text{Inconsistent system: no solution}"
+        steps.append({
+            "step": 2,
+            "rule": "inconsistent_system",
+            "latex": "\\emptyset",
+            "description": "The system has no intersection or is linearly dependent.",
+        })
+        
+    return _resp(200, {
+        "operation_type": "system",
+        "result_latex": result_latex,
+        "intersection": intersection,
+        "result_numeric_sample": numeric_samples,
+        "steps": steps,
+        "summary": f"Solved system of {len(eq_strings)} equations.",
+    })
+
+
+def _laplace_steps(expr_str: str, t_var: str = "t", s_var: str = "s", is_inverse: bool = False) -> dict:
+    if not expr_str or not str(expr_str).strip():
+        return _error("invalid_request", "Missing expression for Laplace transform.")
+        
+    clean_t = t_var if t_var in {"t", "x", "y", "z"} else "t"
+    clean_s = s_var if s_var in {"s", "p", "w", "x", "y"} else "s"
+    sym_t = symbols(clean_t)
+    sym_s = symbols(clean_s)
+    
+    parsed_expr = safe_parse(str(expr_str).strip())
+    
+    if not is_inverse:
+        steps = [
+            {
+                "step": 1,
+                "rule": "laplace_definition",
+                "latex": f"\\mathcal{{L}}\\left\\{{{latex(parsed_expr)}\\right\\}} = \\int_0^\\infty {latex(parsed_expr)} e^{{-{clean_s}{clean_t}}}\\,d{clean_t}",
+                "description": f"Laplace transform definition {clean_t} \\to {clean_s}.",
+            }
+        ]
+        F = sympy.laplace_transform(parsed_expr, sym_t, sym_s, noconds=True)
+        steps.append({
+            "step": 2,
+            "rule": "laplace_transform",
+            "latex": f"F({clean_s}) = {latex(F)}",
+            "description": f"Evaluate transform using operational properties.",
+        })
+        result_latex = f"F({clean_s}) = {latex(F)}"
+        op_type = "laplace"
+    else:
+        steps = [
+            {
+                "step": 1,
+                "rule": "inverse_laplace_definition",
+                "latex": f"\\mathcal{{L}}^{{-1}}\\left\\{{{latex(parsed_expr)}\\right\\}} = \\frac{{1}}{{2\\pi i}}\\int_{{\\gamma - i\\infty}}^{{\\gamma + i\\infty}} {latex(parsed_expr)} e^{{{clean_s}{clean_t}}}\\,d{clean_s}",
+                "description": f"Inverse Laplace Bromwich integral definition {clean_s} \\to {clean_t}.",
+            }
+        ]
+        try:
+            apart_expr = sympy.apart(parsed_expr, sym_s)
+            if apart_expr != parsed_expr:
+                steps.append({
+                    "step": 2,
+                    "rule": "partial_fractions",
+                    "latex": f"{latex(parsed_expr)} = {latex(apart_expr)}",
+                    "description": "Decompose into partial fractions.",
+                })
+        except Exception:
+            pass
+            
+        f_t = sympy.inverse_laplace_transform(parsed_expr, sym_s, sym_t)
+        steps.append({
+            "step": len(steps) + 1,
+            "rule": "inverse_laplace_result",
+            "latex": f"f({clean_t}) = {latex(f_t)}",
+            "description": "Evaluate inverse transform using transform tables.",
+        })
+        result_latex = f"f({clean_t}) = {latex(f_t)}"
+        op_type = "inverse_laplace"
+        
+    return _resp(200, {
+        "operation_type": op_type,
+        "result_latex": result_latex,
+        "steps": steps,
+        "summary": f"{'Inverse Laplace' if is_inverse else 'Laplace'} transform completed.",
+    })
+
+
+def handle_special_solve(body: dict) -> dict:
+    """Handle roots, polynomial, system of equations, and Laplace transforms."""
+    operation = body.get("operation", "roots")
+    if operation in ("system", "linear_system"):
+        equations = body.get("equations") or body.get("expr")
+        vars_list = body.get("vars") or body.get("wrt")
+        return _system_steps(equations, vars_list)
+    elif operation == "laplace":
+        return _laplace_steps(
+            expr_str=body.get("expr", ""),
+            t_var=body.get("wrt", "t"),
+            s_var=body.get("transform_var", "s"),
+            is_inverse=False,
+        )
+    elif operation == "inverse_laplace":
+        return _laplace_steps(
+            expr_str=body.get("expr", ""),
+            t_var=body.get("transform_var", "t"),
+            s_var=body.get("wrt", "s"),
+            is_inverse=True,
+        )
+    else:  # roots, polynomial, equation
+        return _roots_steps(
+            expr_str=body.get("expr", ""),
+            wrt_str=body.get("wrt", "x"),
+        )
+
+
 def handle_series(body: dict) -> dict:
     """Handle Taylor/Maclaurin and Fourier series expansion requests."""
     operation = body.get("operation", "taylor")
@@ -1266,11 +1568,15 @@ def handle(body: dict) -> dict:
     if operation in SERIES_OPS:
         return handle_series(body)
 
+    SPECIAL_OPS = ("roots", "polynomial", "equation", "system", "linear_system", "laplace", "inverse_laplace")
+    if operation in SPECIAL_OPS:
+        return handle_special_solve(body)
+
     VECTOR_OPS = ("gradient", "divergence", "curl")
-    if operation not in ("derivative", "integral", "total_derivative", "ode") + VECTOR_OPS + SERIES_OPS:
+    if operation not in ("derivative", "integral", "total_derivative", "ode") + VECTOR_OPS + SERIES_OPS + SPECIAL_OPS:
         return _error(
             "malformed_request",
-            "'operation' must be 'derivative', 'integral', 'total_derivative', 'gradient', 'divergence', 'curl', 'ode', 'taylor', 'fourier', or 'series'.",
+            "'operation' must be 'derivative', 'integral', 'total_derivative', 'gradient', 'divergence', 'curl', 'ode', 'taylor', 'fourier', 'series', 'roots', 'system', or 'laplace'.",
             400,
         )
 

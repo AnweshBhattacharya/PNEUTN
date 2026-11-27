@@ -159,7 +159,7 @@ export function autoCorrectExpr(expr) {
   s = s.replace(/\bln\s*\(/g, 'log(')
 
   // Consecutive operators cleanup: e.g. ++ -> +, +- -> -, -- -> +
-  s = s.replace(/\+\+/g, '+').replace(/\+\-/g, '-').replace(/\-\-/g, '+').replace(/\/\//g, '/')
+  s = s.replace(/\+\+/g, '+').replace(/\+-/g, '-').replace(/--/g, '+').replace(/\/\//g, '/')
 
   // Insert * between number and letter: 2x -> 2*x, 3sin -> 3*sin
   s = s.replace(/(\d)\s*([a-zA-Z])/g, '$1*$2')

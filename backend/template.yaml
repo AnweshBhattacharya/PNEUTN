@@ -89,6 +89,11 @@ Resources:
           Properties:
             Path: /series
             Method: post
+        SpecialSolve:
+          Type: HttpApi
+          Properties:
+            Path: /special-solve
+            Method: post
         SolveOptions:
           Type: HttpApi
           Properties:
@@ -118,6 +123,11 @@ Resources:
           Type: HttpApi
           Properties:
             Path: /series
+            Method: options
+        SpecialSolveOptions:
+          Type: HttpApi
+          Properties:
+            Path: /special-solve
             Method: options
 
 Outputs:
