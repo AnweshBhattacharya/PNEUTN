@@ -137,9 +137,19 @@ export function autoCorrectExpr(expr) {
   s = s.replace(/π/g, 'pi').replace(/φ/g, 'phi').replace(/θ/g, 'theta').replace(/√/g, 'sqrt').replace(/∞/g, 'oo')
   s = s.replace(/^[∬∭∫]+\s*/, '')
 
-  // LaTeX fractions \frac{a}{b} -> ((a)/(b))
+  // LaTeX fractions \frac{a}{b} or \frac(a)(b) -> ((a)/(b)), nth-roots \sqrt[n]{x} -> ((x)^(1/(n))), and |x| -> abs(x)
   while (/\\frac\{([^{}]+)\}\{([^{}]+)\}/.test(s)) {
     s = s.replace(/\\frac\{([^{}]+)\}\{([^{}]+)\}/g, '(($1)/($2))')
+  }
+  while (/\\frac\(([^()]+)\)\(([^()]+)\)/.test(s)) {
+    s = s.replace(/\\frac\(([^()]+)\)\(([^()]+)\)/g, '(($1)/($2))')
+  }
+  while (/\\sqrt\[([^[\]]+)\]\{([^{}]+)\}/.test(s)) {
+    s = s.replace(/\\sqrt\[([^[\]]+)\]\{([^{}]+)\}/g, '(($2)^(1/($1)))')
+  }
+  s = s.replace(/\\(?:left|right)\|/g, '|')
+  while (/\|([^|]+)\|/.test(s)) {
+    s = s.replace(/\|([^|]+)\|/g, 'abs($1)')
   }
   s = s.replace(/\\(?:cdot|times)\b/g, '*')
   s = s.replace(/\\(?:left|right)\b/g, '')
@@ -151,7 +161,7 @@ export function autoCorrectExpr(expr) {
     'sin', 'cos', 'tan', 'sec', 'csc', 'cot',
     'sinh', 'cosh', 'tanh', 'asinh', 'acosh', 'atanh',
     'asin', 'acos', 'atan',
-    'exp', 'log', 'ln', 'sqrt', 'cbrt', 'abs', 'sign',
+    'exp', 'log10', 'log2', 'log', 'ln', 'sqrt', 'cbrt', 'abs', 'sign',
   ]
   const funcPattern = funcList.join('|')
 
@@ -161,8 +171,12 @@ export function autoCorrectExpr(expr) {
   // Consecutive operators cleanup: e.g. ++ -> +, +- -> -, -- -> +
   s = s.replace(/\+\+/g, '+').replace(/\+-/g, '-').replace(/--/g, '+').replace(/\/\//g, '/')
 
-  // Insert * between number and letter: 2x -> 2*x, 3sin -> 3*sin
-  s = s.replace(/(\d)\s*([a-zA-Z])/g, '$1*$2')
+  // Insert * between number and letter (preserving scientific notation 1e-5, 2.5e+4): 2x -> 2*x
+  s = s.replace(/(\d)\s*(?!(?:[eE][+-]?\d+\b))([a-zA-Z])/g, '$1*$2')
+
+  // Adjacent coordinate variables: xy -> x*y, xyz -> x*y*z
+  s = s.replace(/\b([xyz])([xyz])([xyz])\b/g, '$1*$2*$3')
+  s = s.replace(/\b([xyz])([xyz])\b/g, '$1*$2')
 
   // Insert * between ')' and '(': (x+1)(x+2) -> (x+1)*(x+2)
   s = s.replace(/\)\s*\(/g, ')*(')
@@ -173,8 +187,8 @@ export function autoCorrectExpr(expr) {
   // Insert * between ')' and function name: (x+1)sin(x) -> (x+1)*sin(x)
   s = s.replace(new RegExp(`\\)\\s*(${funcPattern})\\b`, 'gi'), ')*$1')
 
-  // Insert * between number (not preceded by ^) and '(': 2(x+1) -> 2*(x+1)
-  s = s.replace(/(?<!\^)(\d)\s*\(/g, '$1*(')
+  // Insert * between standalone number (not part of identifier or exponent like sin^12 or log10) and '(': 2(x+1) -> 2*(x+1)
+  s = s.replace(/(^|[+\-*/(,=\s])(\d+(?:\.\d+)?)\s*\(/g, '$1$2*(')
 
   // Insert * between variable and '(' when variable is NOT a math function:
   // e.g. x(x+1) -> x*(x+1), y(1-y) -> y*(1-y)
@@ -183,12 +197,15 @@ export function autoCorrectExpr(expr) {
     return `${ident}*(`
   })
 
-  // Function without parentheses followed by simple variable/number:
-  // e.g. sin x -> sin(x), cos 2x -> cos(2*x), ln x -> log(x), sqrt x -> sqrt(x)
-  s = s.replace(new RegExp(`\\b(${funcPattern})\\s+([0-9a-zA-Z]+)(?!\\s*\\()`, 'gi'), (m, fn, arg) => {
-    const normFn = fn.toLowerCase() === 'ln' ? 'log' : fn
-    return `${normFn}(${arg})`
-  })
+  // Function without parentheses followed by simple variable/number/product/power:
+  // e.g. sin x -> sin(x), cos 2x -> cos(2*x), sin x^2 -> sin(x^2)
+  s = s.replace(
+    new RegExp(`\\b(${funcPattern})\\s+([0-9a-zA-Z]+(?:\\*[0-9a-zA-Z]+|\\^[0-9a-zA-Z]+)*)(?!\\s*\\()`, 'gi'),
+    (m, fn, arg) => {
+      const normFn = fn.toLowerCase() === 'ln' ? 'log' : fn
+      return `${normFn}(${arg})`
+    }
+  )
 
   // 4. Auto-balance parentheses
   let openCount = 0

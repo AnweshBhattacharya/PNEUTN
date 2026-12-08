@@ -134,6 +134,14 @@ describe('smartSyntax', () => {
       expect(autoCorrectExpr(longPoly)).toBe(longPoly)
     })
 
+    it('preserves scientific notation, log10, and fixes cos 2x / abs bars / nth roots', () => {
+      expect(autoCorrectExpr('1e-5 * x^2')).toBe('1e-5 * x^2')
+      expect(autoCorrectExpr('log10(x) + log2(x)')).toBe('log10(x) + log2(x)')
+      expect(autoCorrectExpr('cos 2x')).toBe('cos(2*x)')
+      expect(autoCorrectExpr('|x^2 - 1|')).toBe('abs(x^2 - 1)')
+      expect(autoCorrectExpr('\\sqrt[3]{x + 1}')).toBe('((x + 1)^(1/(3)))')
+    })
+
     it('suggests fix when expression can be corrected', () => {
       const fix = suggestFix('x(x+1)')
       expect(fix).not.toBeNull()

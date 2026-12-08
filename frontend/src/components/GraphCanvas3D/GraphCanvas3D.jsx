@@ -153,7 +153,7 @@ export default function GraphCanvas3D({
   // 3D Riemann bars
   riemannRects = [],
   showRiemannBars = false,
-  riemannError = null,
+  riemannError: _riemannError = null,
   onToggleRiemannBars = null,
   onRequestRiemann = null,
   // Settings callbacks for toolbar dropdown
@@ -165,7 +165,7 @@ export default function GraphCanvas3D({
   // Vector & ODE
   vectorVisConfig = null,
   odeVisConfig = null,
-  operationMode = 'scalar',
+  operationMode: _operationMode = 'scalar',
 }) {
   const mountRef     = useRef(null)
   const sceneRef     = useRef(null)
@@ -700,13 +700,13 @@ export default function GraphCanvas3D({
       return
     }
 
-    const zVals = sample2DGrid(effectiveExprStr, xMin, xMax, yMin, yMax, segments, extraVars)
+    const zVals = sample2DGrid(effectiveExprStr, xMin, xMax, yMin, yMax, segments, extraVars, { preserveNaN: true, zClamp: 10 })
     const pos = posAttrRef.current.array
     const col = colAttrRef.current.array
     const nTotal = (segments + 1) ** 2
+    const validMask = new Uint8Array(nTotal)
 
     let zMin = Infinity, zMax = -Infinity
-    let sumZ = 0
     let validCount = 0
 
     for (let i = 0; i < nTotal; i++) {
@@ -715,9 +715,9 @@ export default function GraphCanvas3D({
         if (zMinLimit != null) z = Math.max(zMinLimit, z)
         if (zMaxLimit != null) z = Math.min(zMaxLimit, z)
         zVals[i] = z
+        validMask[i] = 1
         zMin = Math.min(zMin, z)
         zMax = Math.max(zMax, z)
-        sumZ += z
         validCount++
       }
     }
@@ -742,8 +742,10 @@ export default function GraphCanvas3D({
         let xSample = xMin + (i + 0.5) * xStep
         if (samplePoint === 'left') xSample = xMin + i * xStep
         else if (samplePoint === 'right') xSample = xMin + (i + 1) * xStep
-        const zSample = evalAt(comp, { x: xSample, y: ySample, ...extraVars }) ?? 0
-        approxVolume += zSample * dA
+        const zSample = evalAt(comp, { x: xSample, y: ySample, ...extraVars })
+        if (zSample !== null && isFinite(zSample)) {
+          approxVolume += Math.max(-10, Math.min(10, zSample)) * dA
+        }
       }
     }
     setVolumeEst(approxVolume)
@@ -754,7 +756,7 @@ export default function GraphCanvas3D({
       const yCoord = yMin + j * yStep
       for (let i = 0; i <= segments; i++) {
         const xCoord = xMin + i * xStep
-        const z = zVals[idx]
+        const z = validMask[idx] ? zVals[idx] : 0
         pos[idx * 3]     = xCoord
         pos[idx * 3 + 1] = z
         pos[idx * 3 + 2] = yCoord
@@ -770,6 +772,48 @@ export default function GraphCanvas3D({
 
     posAttrRef.current.needsUpdate = true
     colAttrRef.current.needsUpdate = true
+
+    // In-place triangle masking for domain holes (NaN) & vertical asymptote poles
+    const geo = meshRef.current?.geometry
+    const indexAttr = geo?.getIndex()
+    if (geo && indexAttr) {
+      const idxArr = indexAttr.array
+      const S = segments + 1
+      const jumpCap = 12
+      let writePos = 0
+
+      for (let j = 0; j < segments; j++) {
+        for (let i = 0; i < segments; i++) {
+          const a = j * S + i
+          const b = a + 1
+          const c = (j + 1) * S + i
+          const d = c + 1
+
+          // Triangle (a, c, b)
+          if (validMask[a] && validMask[c] && validMask[b]) {
+            const za = zVals[a], zc = zVals[c], zb = zVals[b]
+            if (Math.abs(za - zc) <= jumpCap && Math.abs(zc - zb) <= jumpCap && Math.abs(za - zb) <= jumpCap) {
+              idxArr[writePos++] = a
+              idxArr[writePos++] = c
+              idxArr[writePos++] = b
+            }
+          }
+
+          // Triangle (b, c, d)
+          if (validMask[b] && validMask[c] && validMask[d]) {
+            const zb = zVals[b], zc = zVals[c], zd = zVals[d]
+            if (Math.abs(zb - zc) <= jumpCap && Math.abs(zc - zd) <= jumpCap && Math.abs(zb - zd) <= jumpCap) {
+              idxArr[writePos++] = b
+              idxArr[writePos++] = c
+              idxArr[writePos++] = d
+            }
+          }
+        }
+      }
+      indexAttr.needsUpdate = true
+      geo.setDrawRange(0, writePos)
+    }
+
     meshRef.current?.geometry.computeVertexNormals()
 
     // ── Update skirt ──
@@ -832,7 +876,7 @@ export default function GraphCanvas3D({
 
     const x0 = markedX ?? 0
     const y0 = markedY ?? 0
-    const comp = compileExpr(exprStr)
+    const comp = compileExpr(effectiveExprStr)
     if (!comp) {
       curX.visible = false
       curY.visible = false
@@ -847,8 +891,9 @@ export default function GraphCanvas3D({
     const posX = curX.geometry.getAttribute('position')
     for (let i = 0; i <= segments; i++) {
       const x = xMin + i * xStep
-      const z = evalAt(comp, { x, y: y0, ...extraVars }) ?? 0
-      posX.setXYZ(i, x, z + 0.03, y0)
+      const z = evalAt(comp, { x, y: y0, ...extraVars })
+      const clampedZ = z !== null && isFinite(z) ? Math.max(-10, Math.min(10, z)) : 0
+      posX.setXYZ(i, x, clampedZ + 0.03, y0)
     }
     posX.needsUpdate = true
     curX.geometry.setDrawRange(0, S)
@@ -859,14 +904,15 @@ export default function GraphCanvas3D({
     const posY = curY.geometry.getAttribute('position')
     for (let j = 0; j <= segments; j++) {
       const y = yMin + j * yStep
-      const z = evalAt(comp, { x: x0, y, ...extraVars }) ?? 0
-      posY.setXYZ(j, x0, z + 0.03, y)
+      const z = evalAt(comp, { x: x0, y, ...extraVars })
+      const clampedZ = z !== null && isFinite(z) ? Math.max(-10, Math.min(10, z)) : 0
+      posY.setXYZ(j, x0, clampedZ + 0.03, y)
     }
     posY.needsUpdate = true
     curY.geometry.setDrawRange(0, S)
     curY.computeLineDistances()
     curY.visible = true
-  }, [showDerivative, exprStr, xMin, xMax, yMin, yMax, markedX, markedY, segments, extraVars])
+  }, [showDerivative, effectiveExprStr, xMin, xMax, yMin, yMax, markedX, markedY, segments, extraVars])
 
   // ── Marked Point (x0, y0) in 3D ──────────────────────────────────────────
   useEffect(() => {
@@ -878,7 +924,7 @@ export default function GraphCanvas3D({
       pole.visible = false; dot.visible = false; return
     }
 
-    const comp = compileExpr(exprStr)
+    const comp = compileExpr(effectiveExprStr)
     const zVal = evalAt(comp, { x: markedX, y: markedY, ...extraVars }) ?? 0
 
     const pos = pole.geometry.getAttribute('position')

@@ -1668,9 +1668,10 @@ def handle(body: dict) -> dict:
                 except (ValueError, TypeError):
                     return _error("malformed_request", "'order' must be an integer.", 400)
 
+            ALLOWED_WRT_VARS = {"x", "y", "z", "t", "r", "u", "v", "w", "s", "theta", "phi", "omega"}
             wrt_sequence = []
             for v in wrt_sequence_raw:
-                if v not in {"x", "y", "z", "t"}:
+                if v not in ALLOWED_WRT_VARS:
                     return _error("invalid_expression", f"Variable '{v}' not allowed.")
                 wrt_sequence.append(symbols(v))
 
@@ -1684,8 +1685,9 @@ def handle(body: dict) -> dict:
             # wrt: the independent variable to differentiate with respect to (e.g. "t")
             # dep_vars: optional list of variables in expr that depend on wrt (e.g. ["x", "y"])
             #           if omitted, all free symbols except wrt are treated as dependents
+            ALLOWED_WRT_VARS = {"x", "y", "z", "t", "r", "u", "v", "w", "s", "theta", "phi", "omega"}
             wrt_str = body.get("wrt", "t")
-            if wrt_str not in {"x", "y", "z", "t"}:
+            if wrt_str not in ALLOWED_WRT_VARS:
                 return _error("invalid_expression", f"Variable '{wrt_str}' not allowed.")
             wrt_sym = symbols(wrt_str)
 
@@ -1695,7 +1697,7 @@ def handle(body: dict) -> dict:
                 if not isinstance(dep_vars_raw, list) or not all(isinstance(v, str) for v in dep_vars_raw):
                     return _error("malformed_request", "'dep_vars' must be a list of strings.", 400)
                 for v in dep_vars_raw:
-                    if v not in {"x", "y", "z", "t"}:
+                    if v not in ALLOWED_WRT_VARS:
                         return _error("invalid_expression", f"Variable '{v}' not allowed.")
                     dep_vars.append(symbols(v))
 
@@ -1717,12 +1719,13 @@ def handle(body: dict) -> dict:
                 bounds = body.get("bounds", None)
                 integration_sequence_raw = [{"wrt": wrt_str, "bounds": bounds}]
             
+            ALLOWED_WRT_VARS = {"x", "y", "z", "t", "r", "u", "v", "w", "s", "theta", "phi", "omega"}
             integration_sequence = []
             for item in integration_sequence_raw:
                 if not isinstance(item, dict):
                     return _error("malformed_request", "Each item in 'integration_sequence' must be an object.", 400)
                 v = item.get("wrt", "x")
-                if v not in {"x", "y", "z", "t"}:
+                if v not in ALLOWED_WRT_VARS:
                     return _error("invalid_expression", f"Variable '{v}' not allowed.")
                 
                 bounds = item.get("bounds")

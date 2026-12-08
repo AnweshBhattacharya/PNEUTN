@@ -4,6 +4,7 @@ import GraphCanvas2D from './components/GraphCanvas2D/GraphCanvas2D'
 import GraphCanvas3D from './components/GraphCanvas3D/GraphCanvas3D'
 import { detectFreeParams } from './lib/freeParams'
 import { suggestFix } from './lib/smartSyntax'
+import { compileExpr, evalAt } from './lib/mathEval'
 import StepPanel from './components/StepPanel/StepPanel'
 import RiemannControls from './components/RiemannControls/RiemannControls'
 import RegionToggle from './components/RegionToggle/RegionToggle'
@@ -126,6 +127,7 @@ export default function App() {
 
   // Special solver (roots, system, Laplace) result for root/intersection overlays
   const [solverData, setSolverData] = useState(null)
+  const [systemPlotCurves, setSystemPlotCurves] = useState([])
 
 
   // 3D Riemann bars
@@ -285,6 +287,34 @@ export default function App() {
         data = await callSpecialSolve(params)
         setOperationMode('solver')
         setSolverData(data)
+        if (params.operation === 'system' && Array.isArray(params.equations)) {
+          const derived = params.equations.map((eqStr, idx) => {
+            const cleaned = String(eqStr || '').trim()
+            const zeroForm = cleaned.includes('=')
+              ? (() => {
+                  const i = cleaned.indexOf('=')
+                  return `(${cleaned.slice(0, i).trim()}) - (${cleaned.slice(i + 1).trim()})`
+                })()
+              : cleaned
+            const comp = compileExpr(zeroForm)
+            if (comp) {
+              const c = evalAt(comp, { x: 0, y: 0 })
+              const a = evalAt(comp, { x: 1, y: 0 })
+              const b = evalAt(comp, { x: 0, y: 1 })
+              if (c !== null && a !== null && b !== null) {
+                const coefA = a - c
+                const coefB = b - c
+                if (Math.abs(coefB) > 1e-9) {
+                  return { id: `sys-${idx}`, expr: `((${-coefA})*x + (${-c})) / (${coefB})` }
+                }
+              }
+            }
+            return null
+          }).filter(Boolean)
+          setSystemPlotCurves(derived)
+        } else {
+          setSystemPlotCurves([])
+        }
         setVectorVisConfig(null)
         setOdeVisConfig(null)
         setSeriesVisConfig(null)
@@ -295,6 +325,7 @@ export default function App() {
         setOdeVisConfig(null)
         setSeriesVisConfig(null)
         setSolverData(null)
+        setSystemPlotCurves([])
       }
 
       updateEquation(id, {
@@ -405,7 +436,19 @@ export default function App() {
   })()
 
   const anyLoading = equations.some(e => e.loading)
-  const graphEquations = equations.map(e => ({ id: e.id, expr: e.expr }))
+  const toPlottableExpr = (raw) => {
+    const s = String(raw || '').trim()
+    if (!s.includes('=')) return s
+    // Leave y = ..., f(x) = ... for autoCorrectExpr, otherwise convert LHS = RHS -> (LHS) - (RHS)
+    if (/^(?:[yz]|f\([^)]+\)|g\([^)]+\)|d[a-zA-Z]\/d[a-zA-Z])\s*=/i.test(s)) return s
+    const eqIdx = s.indexOf('=')
+    const lhs = s.slice(0, eqIdx).trim()
+    const rhs = s.slice(eqIdx + 1).trim()
+    return lhs && rhs ? `(${lhs}) - (${rhs})` : s
+  }
+  const graphEquations = (operationMode === 'solver' && solverData?.operation_type === 'system' && systemPlotCurves.length > 0)
+    ? systemPlotCurves
+    : equations.map(e => ({ id: e.id, expr: toPlottableExpr(e.expr) }))
   // F11: read colors dynamically from CSS tokens
   const colors = themeColors
 

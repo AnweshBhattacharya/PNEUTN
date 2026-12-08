@@ -22,10 +22,11 @@
  */
 import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react'
 import * as THREE from 'three'
-import { sample1D, evalAt, compileExpr } from '../../lib/mathEval'
+import { sample1D, sample1DSegments, evalAt, compileExpr } from '../../lib/mathEval'
 import styles from './GraphCanvas2D.module.css'
 
 const N_POINTS = 600
+const MAX_SEG_VERTS = (N_POINTS - 1) * 2
 const AREA_N   = 300
 
 // Palette for up to 6 curves
@@ -132,10 +133,13 @@ function TickLabels({ viewBounds, canvasW, canvasH, hoverInfo }) {
 function _computeAreaVerts(expr1, expr2OrNull, xL, xR, extraVars = {}) {
   const verts = new Float32Array((AREA_N + 1) * 6)
   const step = (xR - xL) / AREA_N
+  const c1 = compileExpr(expr1)
+  const c2 = expr2OrNull ? compileExpr(expr2OrNull) : null
+  const clampArea = (v) => (v !== null && isFinite(v) ? Math.max(-50, Math.min(50, v)) : 0)
   for (let i = 0; i <= AREA_N; i++) {
     const x = xL + i * step
-    const y1 = sample1D(expr1, x, x, 1, extraVars)[0]?.y ?? 0
-    const y2 = expr2OrNull ? (sample1D(expr2OrNull, x, x, 1, extraVars)[0]?.y ?? 0) : 0
+    const y1 = clampArea(evalAt(c1, { x, ...extraVars }))
+    const y2 = c2 ? clampArea(evalAt(c2, { x, ...extraVars })) : 0
     const base = i * 6
     verts[base]     = x; verts[base + 1] = Math.max(y1, y2); verts[base + 2] = 0.01
     verts[base + 3] = x; verts[base + 4] = Math.min(y1, y2); verts[base + 5] = 0.01
@@ -174,9 +178,11 @@ function buildAreaMesh(expr1, expr2OrNull, xL, xR, extraVars = {}, existingMesh 
 function _computeVolRevVerts(expr, xL, xR, extraVars = {}) {
   const verts = new Float32Array((AREA_N + 1) * 6)
   const step = (xR - xL) / AREA_N
+  const comp = compileExpr(expr)
   for (let i = 0; i <= AREA_N; i++) {
     const x = xL + i * step
-    const y = Math.abs(sample1D(expr, x, x, 1, extraVars)[0]?.y ?? 0)
+    const raw = evalAt(comp, { x, ...extraVars })
+    const y = raw !== null && isFinite(raw) ? Math.min(50, Math.abs(raw)) : 0
     const base = i * 6
     verts[base]     = x; verts[base + 1] = y;  verts[base + 2] = 0.015
     verts[base + 3] = x; verts[base + 4] = -y; verts[base + 5] = 0.015
@@ -208,29 +214,35 @@ function buildVolRevMesh(expr, xL, xR, extraVars = {}, existingMesh = null) {
   return new THREE.Mesh(geo, mat)
 }
 
-// ── Numerical derivative helper ───────────────────────────────────────────
-function sampleDerivative(expr, xL, xR, n, extraVars = {}) {
-  const step = (xR - xL) / n
-  const h = 1e-5
-  const pts = []
-  for (let i = 0; i <= n; i++) {
+// ── Numerical derivative helper with asymptote/discontinuity breaks ─────────
+function sampleDerivativeSegments(expr, xL, xR, n, ySpan = 10, extraVars = {}) {
+  const comp = compileExpr(expr)
+  if (!comp || n < 2) return []
+  const step = (xR - xL) / (n - 1)
+  const h = 1e-4
+  const xs = new Float64Array(n)
+  const dys = new Float64Array(n)
+  for (let i = 0; i < n; i++) {
     const x = xL + i * step
-    const y1 = sample1D(expr, x - h, x - h, 1, extraVars)[0]?.y
-    const y2 = sample1D(expr, x + h, x + h, 1, extraVars)[0]?.y
-    if (y1 != null && y2 != null && isFinite(y1) && isFinite(y2)) {
-      pts.push({ x, y: (y2 - y1) / (2 * h) })
-    }
+    xs[i] = x
+    const y1 = evalAt(comp, { x: x - h, ...extraVars })
+    const y2 = evalAt(comp, { x: x + h, ...extraVars })
+    const dy = (y1 !== null && y2 !== null && isFinite(y1) && isFinite(y2))
+      ? (y2 - y1) / (2 * h)
+      : NaN
+    dys[i] = isFinite(dy) ? dy : NaN
   }
-  return pts
-}
 
-// ── Helper: evaluate a plain math string at (x, y) using mathEval ─────────
-function evalXY(exprStr, x, y) {
-  try {
-    return evalAt(compileExpr(exprStr), { x, y }) ?? 0
-  } catch {
-    return 0
+  const jumpLimit = Math.max(ySpan * 1.8, 25)
+  const clampY = (val) => Math.max(-1000, Math.min(1000, val))
+  const segs = []
+  for (let i = 0; i < n - 1; i++) {
+    const d0 = dys[i], d1 = dys[i + 1]
+    if (!Number.isFinite(d0) || !Number.isFinite(d1)) continue
+    if (Math.abs(d1 - d0) > jumpLimit) continue
+    segs.push({ x1: xs[i], y1: clampY(d0), x2: xs[i + 1], y2: clampY(d1) })
   }
+  return segs
 }
 
 // ── VectorFieldOverlay ────────────────────────────────────────────────────
@@ -243,115 +255,165 @@ function evalXY(exprStr, x, y) {
 function VectorFieldOverlay({ config, viewBounds, width, height }) {
   const COLS = 15
   const ROWS = 12
-  const [xL, xR, yB, yT] = viewBounds
+  const valid = Boolean(config && viewBounds && width && height)
+  const [xL, xR, yB, yT] = viewBounds || [-6, 6, -4, 4]
 
-  const toSx = (wx) => ((wx - xL) / (xR - xL)) * width
-  const toSy = (wy) => height - ((wy - yB) / (yT - yB)) * height
+  const compiledField = useMemo(() => {
+    if (!config) return {}
+    if (config.operation === 'gradient' && config.expr) {
+      return { fComp: compileExpr(config.expr) }
+    }
+    if ((config.operation === 'divergence' || config.operation === 'curl') && config.components) {
+      const byVar = {}
+      for (const c of config.components) byVar[c.var] = c.expr
+      return {
+        pComp: compileExpr(byVar['x'] ?? '0'),
+        qComp: compileExpr(byVar['y'] ?? '0'),
+      }
+    }
+    return {}
+  }, [config])
 
-  const dx = (xR - xL) / COLS
-  const dy = (yT - yB) / ROWS
-  const cellPx = Math.min((width / COLS), (height / ROWS))
-  const maxArrowLen = cellPx * 0.85
-  const minArrowLen = cellPx * 0.25
+  const { arrows, heatmapCells } = useMemo(() => {
+    if (!valid) return { arrows: [], heatmapCells: [] }
+    const dx = (xR - xL) / COLS
+    const dy = (yT - yB) / ROWS
+    const cellW = width / COLS
+    const cellH = height / ROWS
+    const cellPx = Math.min(cellW, cellH)
+    const maxArrowLen = cellPx * 0.85
+    const minArrowLen = cellPx * 0.25
 
-  // First pass: compute all raw vectors and find max magnitude for dynamic scaling
-  const rawData = []
-  let maxMag = 1e-6
+    const toSx = (wx) => ((wx - xL) / (xR - xL)) * width
+    const toSy = (wy) => height - ((wy - yB) / (yT - yB)) * height
+    const evalC = (c, xx, yy) => (evalAt(c, { x: xx, y: yy }) ?? NaN)
 
-  for (let ci = 0; ci < COLS; ci++) {
-    for (let ri = 0; ri < ROWS; ri++) {
-      const wx = xL + (ci + 0.5) * dx
-      const wy = yB + (ri + 0.5) * dy
+    const rawData = []
+    const scalarCells = []
+    let maxMag = 1e-6
+    let maxAbsScalar = 1e-6
+    const h = 1e-4
 
-      let vx = 0, vy = 0
+    for (let ci = 0; ci < COLS; ci++) {
+      for (let ri = 0; ri < ROWS; ri++) {
+        const wx = xL + (ci + 0.5) * dx
+        const wy = yB + (ri + 0.5) * dy
 
-      if (config.operation === 'gradient' && config.expr) {
-        const h = 1e-4
-        const f = (xx, yy) => evalXY(config.expr, xx, yy)
-        vx = (f(wx + h, wy) - f(wx - h, wy)) / (2 * h)
-        vy = (f(wx, wy + h) - f(wx, wy - h)) / (2 * h)
-      } else if ((config.operation === 'divergence' || config.operation === 'curl') && config.components) {
-        const byVar = {}
-        for (const c of config.components) byVar[c.var] = c.expr
-        const P = byVar['x'] ?? '0'
-        const Q = byVar['y'] ?? '0'
+        let vx = 0, vy = 0, scalarVal = null
 
-        if (config.operation === 'divergence') {
-          vx = evalXY(P, wx, wy)
-          vy = evalXY(Q, wx, wy)
-        } else {
-          // 2D curl: curl z-component = dQ/dx - dP/dy
-          const h = 1e-4
-          const dQdx = (evalXY(Q, wx + h, wy) - evalXY(Q, wx - h, wy)) / (2 * h)
-          const dPdy = (evalXY(P, wx, wy + h) - evalXY(P, wx, wy - h)) / (2 * h)
-          const curlZ = dQdx - dPdy
-          const rLen = Math.hypot(wx, wy) || 1
-          vx = -wy / rLen * Math.sign(curlZ) * Math.min(Math.abs(curlZ), 5)
-          vy =  wx / rLen * Math.sign(curlZ) * Math.min(Math.abs(curlZ), 5)
+        if (config.operation === 'gradient' && compiledField.fComp) {
+          const fc = compiledField.fComp
+          vx = (evalC(fc, wx + h, wy) - evalC(fc, wx - h, wy)) / (2 * h)
+          vy = (evalC(fc, wx, wy + h) - evalC(fc, wx, wy - h)) / (2 * h)
+        } else if ((config.operation === 'divergence' || config.operation === 'curl') && compiledField.pComp && compiledField.qComp) {
+          const pc = compiledField.pComp
+          const qc = compiledField.qComp
+          vx = evalC(pc, wx, wy)
+          vy = evalC(qc, wx, wy)
+
+          if (config.operation === 'divergence') {
+            const dPdx = (evalC(pc, wx + h, wy) - evalC(pc, wx - h, wy)) / (2 * h)
+            const dQdy = (evalC(qc, wx, wy + h) - evalC(qc, wx, wy - h)) / (2 * h)
+            const divVal = dPdx + dQdy
+            if (isFinite(divVal)) {
+              scalarVal = divVal
+              if (Math.abs(divVal) > maxAbsScalar) maxAbsScalar = Math.abs(divVal)
+            }
+          } else {
+            const dQdx = (evalC(qc, wx + h, wy) - evalC(qc, wx - h, wy)) / (2 * h)
+            const dPdy = (evalC(pc, wx, wy + h) - evalC(pc, wx, wy - h)) / (2 * h)
+            const curlZ = dQdx - dPdy
+            if (isFinite(curlZ)) {
+              scalarVal = curlZ
+              if (Math.abs(curlZ) > maxAbsScalar) maxAbsScalar = Math.abs(curlZ)
+            }
+          }
+        }
+
+        if (scalarVal !== null) {
+          scalarCells.push({
+            x: ci * cellW,
+            y: height - (ri + 1) * cellH,
+            w: cellW + 0.5,
+            h: cellH + 0.5,
+            val: scalarVal,
+          })
+        }
+
+        const mag = Math.hypot(vx, vy)
+        if (isFinite(mag) && mag > 1e-9) {
+          if (mag > maxMag) maxMag = mag
+          rawData.push({ wx, wy, vx, vy, mag, scalarVal })
         }
       }
+    }
 
-      const mag = Math.hypot(vx, vy)
-      if (isFinite(mag) && mag > 1e-9) {
-        if (mag > maxMag) maxMag = mag
-        rawData.push({ wx, wy, vx, vy, mag })
+    const heatmapCellsBuilt = scalarCells.map(cell => {
+      const ratio = Math.max(-1, Math.min(1, cell.val / maxAbsScalar))
+      const intensity = Math.abs(ratio)
+      // Divergence: source (>0) warm red-orange, sink (<0) cool blue
+      // Curl: CCW (>0) purple, CW (<0) teal
+      let fill
+      if (config.operation === 'divergence') {
+        fill = ratio >= 0
+          ? `rgba(239, 68, 68, ${(0.06 + intensity * 0.28).toFixed(3)})`
+          : `rgba(56, 189, 248, ${(0.06 + intensity * 0.28).toFixed(3)})`
+      } else {
+        fill = ratio >= 0
+          ? `rgba(168, 85, 247, ${(0.06 + intensity * 0.26).toFixed(3)})`
+          : `rgba(20, 184, 166, ${(0.06 + intensity * 0.26).toFixed(3)})`
       }
-    }
-  }
+      return { ...cell, fill }
+    })
 
-  // Second pass: scale arrows proportionally to sqrt(magnitude)
-  const arrows = rawData.map(item => {
-    const sx = toSx(item.wx)
-    const sy = toSy(item.wy)
+    const arrowsBuilt = rawData.map(item => {
+      const sx = toSx(item.wx)
+      const sy = toSy(item.wy)
+      const normMag = Math.min(Math.sqrt(item.mag) / Math.sqrt(maxMag || 1), 1)
+      const arrowLen = minArrowLen + normMag * (maxArrowLen - minArrowLen)
+      const nx = item.vx / item.mag
+      const ny = item.vy / item.mag
+      const startX = sx - nx * (arrowLen * 0.4)
+      const startY = sy + ny * (arrowLen * 0.4)
+      const endX   = sx + nx * (arrowLen * 0.6)
+      const endY   = sy - ny * (arrowLen * 0.6)
 
-    // Smooth square-root scaling so subtle vectors remain visible and strong vectors don't overflow
-    const normMag = Math.min(Math.sqrt(item.mag) / Math.sqrt(maxMag || 1), 1)
-    const arrowLen = minArrowLen + normMag * (maxArrowLen - minArrowLen)
+      const t = normMag
+      let color
+      if (t < 0.5) {
+        const f = t / 0.5
+        const r = Math.round(6 + f * (245 - 6))
+        const g = Math.round(182 + f * (158 - 182))
+        const b = Math.round(212 + f * (11 - 212))
+        color = `rgb(${r},${g},${b})`
+      } else {
+        const f = (t - 0.5) / 0.5
+        const r = Math.round(245 + f * (239 - 245))
+        const g = Math.round(158 + f * (68 - 158))
+        const b = Math.round(11 + f * (68 - 11))
+        color = `rgb(${r},${g},${b})`
+      }
 
-    const nx = item.vx / item.mag
-    const ny = item.vy / item.mag
+      const headSize = Math.max(5, arrowLen * 0.32)
+      const angle = Math.atan2(endY - startY, endX - startX)
+      const p1x = endX - headSize * Math.cos(angle - 0.45)
+      const p1y = endY - headSize * Math.sin(angle - 0.45)
+      const p2x = endX - headSize * Math.cos(angle + 0.45)
+      const p2y = endY - headSize * Math.sin(angle + 0.45)
+      const polyPoints = `${endX.toFixed(1)},${endY.toFixed(1)} ${p1x.toFixed(1)},${p1y.toFixed(1)} ${p2x.toFixed(1)},${p2y.toFixed(1)}`
 
-    // Centered around sample point
-    const startX = sx - nx * (arrowLen * 0.4)
-    const startY = sy + ny * (arrowLen * 0.4) // canvas y flipped
-    const endX   = sx + nx * (arrowLen * 0.6)
-    const endY   = sy - ny * (arrowLen * 0.6)
+      return {
+        startX, startY, endX, endY,
+        polyPoints, color,
+        cx: sx, cy: sy,
+        mag: item.mag.toFixed(2),
+      }
+    })
 
-    // Color gradient: cyan (cool/low) -> amber (medium) -> crimson (high)
-    const t = normMag
-    let color
-    if (t < 0.5) {
-      const f = t / 0.5
-      // cyan (6, 182, 212) to amber (245, 158, 11)
-      const r = Math.round(6 + f * (245 - 6))
-      const g = Math.round(182 + f * (158 - 182))
-      const b = Math.round(212 + f * (11 - 212))
-      color = `rgb(${r},${g},${b})`
-    } else {
-      const f = (t - 0.5) / 0.5
-      // amber (245, 158, 11) to crimson (239, 68, 68)
-      const r = Math.round(245 + f * (239 - 245))
-      const g = Math.round(158 + f * (68 - 158))
-      const b = Math.round(11 + f * (68 - 11))
-      color = `rgb(${r},${g},${b})`
-    }
+    return { arrows: arrowsBuilt, heatmapCells: heatmapCellsBuilt }
+  }, [valid, config, compiledField, xL, xR, yB, yT, width, height])
 
-    // Polygon arrowhead points
-    const headSize = Math.max(5, arrowLen * 0.32)
-    const angle = Math.atan2(endY - startY, endX - startX)
-    const p1x = endX - headSize * Math.cos(angle - 0.45)
-    const p1y = endY - headSize * Math.sin(angle - 0.45)
-    const p2x = endX - headSize * Math.cos(angle + 0.45)
-    const p2y = endY - headSize * Math.sin(angle + 0.45)
-    const polyPoints = `${endX.toFixed(1)},${endY.toFixed(1)} ${p1x.toFixed(1)},${p1y.toFixed(1)} ${p2x.toFixed(1)},${p2y.toFixed(1)}`
-
-    return {
-      startX, startY, endX, endY,
-      polyPoints, color,
-      cx: sx, cy: sy,
-      mag: item.mag.toFixed(2),
-    }
-  })
+  if (!valid) return null
 
   return (
     <svg
@@ -365,17 +427,18 @@ function VectorFieldOverlay({ config, viewBounds, width, height }) {
           <feDropShadow dx="0" dy="0" stdDeviation="1.5" floodColor="#000" floodOpacity="0.5" />
         </filter>
       </defs>
+      {/* Scalar Divergence / Curl Heatmap Overlay */}
+      {heatmapCells.map((c, idx) => (
+        <rect key={`hm-${idx}`} x={c.x} y={c.y} width={c.w} height={c.h} fill={c.fill} />
+      ))}
       {arrows.map((a, i) => (
-        <g key={i} opacity={0.88} filter="url(#vectorGlow)">
-          {/* Base anchor dot */}
+        <g key={i} opacity={0.9} filter="url(#vectorGlow)">
           <circle cx={a.cx} cy={a.cy} r={1.5} fill={a.color} opacity={0.7} />
-          {/* Shaft */}
           <line
             x1={a.startX} y1={a.startY}
             x2={a.endX} y2={a.endY}
             stroke={a.color} strokeWidth={1.8} strokeLinecap="round"
           />
-          {/* Solid arrowhead */}
           <polygon points={a.polyPoints} fill={a.color} />
         </g>
       ))}
@@ -384,18 +447,15 @@ function VectorFieldOverlay({ config, viewBounds, width, height }) {
 }
 
 // ── ODE RK4 Solver Helper ─────────────────────────────────────────────────
-function solveOdeRk4(rhsStr, x0, y0, xL, xR, yB, yT, steps = 140) {
-  const comp = compileExpr(rhsStr)
+function solveOdeRk4(rhsStrOrCompiled, x0, y0, xL, xR, yB, yT, steps = 140) {
+  const comp = typeof rhsStrOrCompiled === 'string' ? compileExpr(rhsStrOrCompiled) : rhsStrOrCompiled
   if (!comp) return []
   const f = (x, y) => {
-    try {
-      const v = evalAt(comp, { x, y, t: x })
-      return isFinite(v) ? v : 0
-    } catch {
-      return 0
-    }
+    const v = evalAt(comp, { x, y, t: x })
+    return v !== null && isFinite(v) ? v : NaN
   }
 
+  const yLimit = (yT - yB) * 4
   const stepSizeForward = (xR - x0) / steps
   const forwardPts = [{ x: x0, y: y0 }]
   let curX = x0
@@ -409,7 +469,7 @@ function solveOdeRk4(rhsStr, x0, y0, xL, xR, yB, yT, steps = 140) {
     const nextY = curY + (stepSizeForward / 6) * (k1 + 2 * k2 + 2 * k3 + k4)
     curX += stepSizeForward
     curY = nextY
-    if (!isFinite(curY) || Math.abs(curY) > (yT - yB) * 4) break
+    if (!isFinite(curY) || Math.abs(curY) > yLimit) break
     forwardPts.push({ x: curX, y: curY })
   }
 
@@ -427,7 +487,7 @@ function solveOdeRk4(rhsStr, x0, y0, xL, xR, yB, yT, steps = 140) {
     const nextY = curY + (h / 6) * (k1 + 2 * k2 + 2 * k3 + k4)
     curX += h
     curY = nextY
-    if (!isFinite(curY) || Math.abs(curY) > (yT - yB) * 4) break
+    if (!isFinite(curY) || Math.abs(curY) > yLimit) break
     backwardPts.unshift({ x: curX, y: curY })
   }
 
@@ -451,6 +511,9 @@ function OdeDirectionField({ config, viewBounds, width, height }) {
 
   const [seedPoint, setSeedPoint] = useState(() => [0, 0])
   const [isDraggingSeed, setIsDraggingSeed] = useState(false)
+  const [phaseMode, setPhaseMode] = useState(false)
+
+  const rhsComp = useMemo(() => (rhs ? compileExpr(rhs) : null), [rhs])
 
   if (!rhs) return null
 
@@ -459,44 +522,78 @@ function OdeDirectionField({ config, viewBounds, width, height }) {
   const toWx = (sx) => xL + (sx / width) * (xR - xL)
   const toWy = (sy) => yB + ((height - sy) / height) * (yT - yB)
 
+  // Phase Portrait mode: plot y on horizontal axis vs y' = f(x0, y) on vertical axis
+  let phasePathD = ''
+  const phaseFixedPts = []
+  if (phaseMode && rhsComp) {
+    const phaseN = 160
+    const step = (xR - xL) / (phaseN - 1)
+    let prevY = null
+    let prevYp = null
+    let dParts = []
+    let penDown = false
+    for (let i = 0; i < phaseN; i++) {
+      const yVal = xL + i * step
+      const yp = evalAt(rhsComp, { x: seedPoint[0], y: yVal, t: seedPoint[0] })
+      if (yp === null || !isFinite(yp) || Math.abs(yp) > (yT - yB) * 5) {
+        penDown = false
+        prevY = yVal; prevYp = null
+        continue
+      }
+      const sx = toSx(yVal)
+      const sy = toSy(yp)
+      dParts.push(`${penDown ? 'L' : 'M'}${sx.toFixed(1)},${sy.toFixed(1)}`)
+      penDown = true
+      if (prevYp !== null && prevYp * yp <= 0) {
+        const frac = Math.abs(prevYp) / (Math.abs(prevYp) + Math.abs(yp) || 1)
+        const eqY = prevY + frac * (yVal - prevY)
+        phaseFixedPts.push({ y: eqY, sx: toSx(eqY), sy: toSy(0), stable: yp < prevYp })
+      }
+      prevY = yVal
+      prevYp = yp
+    }
+    phasePathD = dParts.join(' ')
+  }
+
   const dx = (xR - xL) / COLS
   const dy = (yT - yB) / ROWS
   const cellPx = Math.min((width / COLS), (height / ROWS))
   const segLen = cellPx * 0.48
 
-  // Compute slope segments
+  // Compute slope segments (cached compilation via rhsComp)
   const segments = []
-  for (let ci = 0; ci <= COLS; ci++) {
-    for (let ri = 0; ri <= ROWS; ri++) {
-      const wx = xL + ci * dx
-      const wy = yB + ri * dy
-      const slope = evalXY(rhs, wx, wy)
-      if (!isFinite(slope)) continue
+  if (!phaseMode && rhsComp) {
+    for (let ci = 0; ci <= COLS; ci++) {
+      for (let ri = 0; ri <= ROWS; ri++) {
+        const wx = xL + ci * dx
+        const wy = yB + ri * dy
+        const slope = evalAt(rhsComp, { x: wx, y: wy, t: wx })
+        if (slope === null || !isFinite(slope)) continue
 
-      const ang = Math.atan(slope)
-      const sx = toSx(wx)
-      const sy = toSy(wy)
-      const halfX = (segLen / 2) * Math.cos(ang)
-      const halfY = (segLen / 2) * Math.sin(ang)
+        const ang = Math.atan(slope)
+        const sx = toSx(wx)
+        const sy = toSy(wy)
+        const halfX = (segLen / 2) * Math.cos(ang)
+        const halfY = (segLen / 2) * Math.sin(ang)
 
-      // Normalize slope color (-4 to +4)
-      const norm = Math.min(Math.abs(slope) / 4, 1)
-      let color
-      if (slope >= 0) {
-        const r = Math.round(180 + norm * 75)
-        const g = Math.round(140 - norm * 60)
-        color = `rgb(${r},${g},30)`
-      } else {
-        const b = Math.round(180 + norm * 75)
-        const g = Math.round(140 - norm * 40)
-        color = `rgb(30,${g},${b})`
+        const norm = Math.min(Math.abs(slope) / 4, 1)
+        let color
+        if (slope >= 0) {
+          const r = Math.round(180 + norm * 75)
+          const g = Math.round(140 - norm * 60)
+          color = `rgb(${r},${g},30)`
+        } else {
+          const b = Math.round(180 + norm * 75)
+          const g = Math.round(140 - norm * 40)
+          color = `rgb(30,${g},${b})`
+        }
+
+        segments.push({
+          x1: sx - halfX, y1: sy + halfY,
+          x2: sx + halfX, y2: sy - halfY,
+          color,
+        })
       }
-
-      segments.push({
-        x1: sx - halfX, y1: sy + halfY,
-        x2: sx + halfX, y2: sy - halfY,
-        color,
-      })
     }
   }
 
@@ -504,15 +601,15 @@ function OdeDirectionField({ config, viewBounds, width, height }) {
   const ySpan = yT - yB
   const yOffsets = [-0.35, -0.22, -0.10, 0, 0.10, 0.22, 0.35].map(frac => seedPoint[1] + frac * ySpan)
 
-  const curves = yOffsets.map((y0, idx) => {
-    const isMain = idx === 3 // the one passing directly through seedPoint
-    const pts = solveOdeRk4(rhs, seedPoint[0], y0, xL, xR, yB, yT, 140)
+  const curves = !phaseMode && rhsComp ? yOffsets.map((y0, idx) => {
+    const isMain = idx === 3
+    const pts = solveOdeRk4(rhsComp, seedPoint[0], y0, xL, xR, yB, yT, 140)
     if (pts.length < 2) return null
     const pathD = pts
       .map((p, i) => `${i === 0 ? 'M' : 'L'}${toSx(p.x).toFixed(1)},${toSy(p.y).toFixed(1)}`)
       .join(' ')
     return { pathD, isMain }
-  }).filter(Boolean)
+  }).filter(Boolean) : []
 
   const handlePointerDown = (e) => {
     const rect = e.currentTarget.getBoundingClientRect()
@@ -576,23 +673,44 @@ function OdeDirectionField({ config, viewBounds, width, height }) {
           />
         ))}
 
+        {/* Phase portrait mode (y vs y') */}
+        {phaseMode && phasePathD && (
+          <g>
+            <path d={phasePathD} fill="none" stroke="#f59e0b" strokeWidth={2.5} />
+            {phaseFixedPts.map((fp, i) => (
+              <g key={`fp-${i}`} transform={`translate(${fp.sx}, ${fp.sy})`}>
+                <circle r={5.5} fill={fp.stable ? '#16a34a' : '#ef4444'} stroke="#ffffff" strokeWidth={1.5} />
+                <text
+                  x={7} y={-8}
+                  fontFamily="var(--font-mono, monospace)" fontSize={10} fontWeight="bold"
+                  fill={fp.stable ? '#4ade80' : '#f87171'}
+                >
+                  y*={fp.y.toFixed(2)} ({fp.stable ? 'stable' : 'unstable'})
+                </text>
+              </g>
+            ))}
+          </g>
+        )}
+
         {/* Interactive Seed Point Marker (x0, y0) */}
-        <g transform={`translate(${seedSx}, ${seedSy})`}>
-          <circle r={9} fill="none" stroke="#2563eb" strokeWidth={2} opacity={0.4} />
-          <circle r={5} fill="#2563eb" stroke="#ffffff" strokeWidth={2} />
-          <rect
-            x={10} y={-18} width={130} height={20}
-            fill="var(--surface-raised, #1c1917)" stroke="var(--border-color, #44403c)"
-            strokeWidth={1} rx={0}
-          />
-          <text
-            x={15} y={-4}
-            fontFamily="var(--font-mono, monospace)" fontSize={10} fontWeight="bold"
-            fill="var(--content-primary, #ffffff)"
-          >
-            (x₀, y₀)=({seedPoint[0].toFixed(2)}, {seedPoint[1].toFixed(2)})
-          </text>
-        </g>
+        {!phaseMode && (
+          <g transform={`translate(${seedSx}, ${seedSy})`}>
+            <circle r={9} fill="none" stroke="#2563eb" strokeWidth={2} opacity={0.4} />
+            <circle r={5} fill="#2563eb" stroke="#ffffff" strokeWidth={2} />
+            <rect
+              x={10} y={-18} width={130} height={20}
+              fill="var(--surface-raised, #1c1917)" stroke="var(--border-color, #44403c)"
+              strokeWidth={1} rx={0}
+            />
+            <text
+              x={15} y={-4}
+              fontFamily="var(--font-mono, monospace)" fontSize={10} fontWeight="bold"
+              fill="var(--content-primary, #ffffff)"
+            >
+              (x₀, y₀)=({seedPoint[0].toFixed(2)}, {seedPoint[1].toFixed(2)})
+            </text>
+          </g>
+        )}
       </svg>
 
       {/* ODE Badge */}
@@ -615,27 +733,42 @@ function OdeDirectionField({ config, viewBounds, width, height }) {
         onClick={e => e.stopPropagation()}
       >
         <span style={{ color: 'var(--accent, #2563eb)', fontWeight: 'bold' }}>
-          dy/dx = {rhs}
+          {phaseMode ? `Phase y′(y) at x₀=${seedPoint[0].toFixed(1)}` : `dy/dx = ${rhs}`}
         </span>
         <span style={{ color: 'var(--content-secondary, #888)' }}>·</span>
-        <span style={{ color: 'var(--content-secondary, #aaa)' }}>
-          Click canvas to move seed
-        </span>
         <button
           type="button"
-          onClick={() => setSeedPoint([0, 0])}
+          onClick={() => setPhaseMode(m => !m)}
           style={{
-            background: 'transparent',
+            background: phaseMode ? '#f59e0b' : 'transparent',
             border: '1px solid var(--border-color, #555)',
-            color: 'var(--content-primary, #fff)',
-            padding: '1px 5px',
+            color: phaseMode ? '#000' : 'var(--content-primary, #fff)',
+            padding: '1px 6px',
             fontSize: '10px',
+            fontWeight: 700,
             cursor: 'pointer',
             fontFamily: 'inherit',
           }}
         >
-          Reset (0,0)
+          {phaseMode ? 'Slope Field' : 'Phase Portrait'}
         </button>
+        {!phaseMode && (
+          <button
+            type="button"
+            onClick={() => setSeedPoint([0, 0])}
+            style={{
+              background: 'transparent',
+              border: '1px solid var(--border-color, #555)',
+              color: 'var(--content-primary, #fff)',
+              padding: '1px 5px',
+              fontSize: '10px',
+              cursor: 'pointer',
+              fontFamily: 'inherit',
+            }}
+          >
+            Reset (0,0)
+          </button>
+        )}
       </div>
     </div>
   )
@@ -666,27 +799,45 @@ function SeriesExpansionOverlay({ config, viewBounds, width, height, onActiveNCh
 
   const pts = useMemo(() => {
     if (!valid || !compiled) return []
-    const count = 140
+    const count = 200
     const step = (xR - xL) / (count - 1)
+    const ySpan = yT - yB
     const res = []
     for (let i = 0; i < count; i++) {
       const wx = xL + i * step
-      try {
-        const wy = evalAt(compiled, { x: wx, t: wx })
-        if (isFinite(wy) && Math.abs(wy) <= (yT - yB) * 4) {
-          const sx = ((wx - xL) / (xR - xL)) * width
-          const sy = height - ((wy - yB) / (yT - yB)) * height
-          res.push({ sx, sy, wx, wy })
-        }
-      } catch {}
+      const wy = evalAt(compiled, { x: wx, t: wx })
+      if (wy !== null && isFinite(wy) && Math.abs(wy) <= ySpan * 4) {
+        const sx = ((wx - xL) / (xR - xL)) * width
+        const sy = height - ((wy - yB) / ySpan) * height
+        res.push({ sx, sy, wx, wy, valid: true })
+      } else {
+        res.push({ valid: false })
+      }
     }
     return res
   }, [valid, compiled, xL, xR, yB, yT, width, height])
 
   const pathD = useMemo(() => {
     if (pts.length < 2) return ''
-    return pts.reduce((acc, p, i) => `${acc} ${i === 0 ? 'M' : 'L'} ${p.sx.toFixed(1)} ${p.sy.toFixed(1)}`, '')
-  }, [pts])
+    let d = ''
+    let penDown = false
+    let prevWy = null
+    const jumpCap = Math.max((yT - yB) * 1.5, 16)
+    for (const p of pts) {
+      if (!p.valid) {
+        penDown = false
+        prevWy = null
+        continue
+      }
+      if (prevWy !== null && Math.abs(p.wy - prevWy) > jumpCap) {
+        penDown = false
+      }
+      d += ` ${penDown ? 'L' : 'M'} ${p.sx.toFixed(1)} ${p.sy.toFixed(1)}`
+      penDown = true
+      prevWy = p.wy
+    }
+    return d
+  }, [pts, yB, yT])
 
   // Gibbs phenomenon boundary markers for Fourier series on [-L, L]
   const gibbsMarkers = useMemo(() => {
@@ -992,32 +1143,42 @@ export default function GraphCanvas2D({
   }, [getViewBounds])
 
   const resampleAll = useCallback(() => {
-    const [xL, xR] = getViewBoundsRef.current()
-    curveLinesRef.current.forEach(({ posAttr, expr, line }) => {
+    const [xL, xR, yB, yT] = getViewBoundsRef.current()
+    const ySpan = Math.max(yT - yB, 1)
+    curveLinesRef.current.forEach((entry) => {
+      const { posAttr, expr, line } = entry
       if (!posAttr || !expr) return
-      const pts = sample1D(expr, xL, xR, N_POINTS, extraVars)
+      const segs = sample1DSegments(expr, xL, xR, N_POINTS, ySpan, extraVars)
       const arr = posAttr.array
-      const cnt = Math.min(pts.length, N_POINTS)
-      for (let i = 0; i < cnt; i++) {
-        arr[i * 3] = pts[i].x; arr[i * 3 + 1] = pts[i].y; arr[i * 3 + 2] = 0.01
+      const maxSegs = Math.floor(MAX_SEG_VERTS / 2)
+      const segCnt = Math.min(segs.length, maxSegs)
+      for (let i = 0; i < segCnt; i++) {
+        const s = segs[i]
+        const base = i * 6
+        arr[base]     = s.x1; arr[base + 1] = s.y1; arr[base + 2] = 0.01
+        arr[base + 3] = s.x2; arr[base + 4] = s.y2; arr[base + 5] = 0.01
       }
-      for (let i = cnt; i < N_POINTS; i++) {
-        arr[i * 3] = 0; arr[i * 3 + 1] = 0; arr[i * 3 + 2] = 0.01
-      }
+      const vertCnt = segCnt * 2
+      entry.vertCount = vertCnt
       posAttr.needsUpdate = true
-      line.geometry.setDrawRange(0, cnt)
+      line.geometry.setDrawRange(0, vertCnt)
     })
     derivLinesRef.current.forEach(({ posAttr, expr, line }) => {
       if (!posAttr || !expr) return
-      const pts = sampleDerivative(expr, xL, xR, N_POINTS, extraVars)
+      const segs = sampleDerivativeSegments(expr, xL, xR, N_POINTS, ySpan, extraVars)
       const arr = posAttr.array
-      const cnt = Math.min(pts.length, N_POINTS)
-      for (let i = 0; i < cnt; i++) {
-        arr[i * 3] = pts[i].x; arr[i * 3 + 1] = pts[i].y; arr[i * 3 + 2] = 0.005
+      const maxSegs = Math.floor(MAX_SEG_VERTS / 2)
+      const segCnt = Math.min(segs.length, maxSegs)
+      for (let i = 0; i < segCnt; i++) {
+        const s = segs[i]
+        const base = i * 6
+        arr[base]     = s.x1; arr[base + 1] = s.y1; arr[base + 2] = 0.005
+        arr[base + 3] = s.x2; arr[base + 4] = s.y2; arr[base + 5] = 0.005
       }
-      for (let i = cnt; i < N_POINTS; i++) arr[i * 3] = arr[i * 3 + 1] = arr[i * 3 + 2] = 0
+      const vertCnt = segCnt * 2
       posAttr.needsUpdate = true
-      line.geometry.setDrawRange(0, cnt)
+      line.geometry.setDrawRange(0, vertCnt)
+      line.computeLineDistances()
     })
 
     // Active curve expression
@@ -1215,26 +1376,27 @@ export default function GraphCanvas2D({
       const curves = curveLinesRef.current
       if (!curves.length) { setHoverInfo(null); return }
 
-      // B12: Snapping hover to nearest curve among all curves
-      let bestExpr = null
+      // B12: Snapping hover to nearest curve among all curves (compiled once per curve)
+      let bestCompiled = null
+      let bestY = null
       let bestDist  = Infinity
       curves.forEach(({ expr }) => {
         if (!expr) return
-        const [pt] = sample1D(expr, w.x, w.x, 1, extraVars)
-        if (!pt) return
-        const d = Math.abs(pt.y - w.y)
-        if (d < bestDist) { bestDist = d; bestExpr = expr }
+        const comp = compileExpr(expr)
+        const y = evalAt(comp, { x: w.x, ...extraVars })
+        if (y === null || !isFinite(y)) return
+        const d = Math.abs(y - w.y)
+        if (d < bestDist) { bestDist = d; bestCompiled = comp; bestY = y }
       })
-      if (!bestExpr) { setHoverInfo(null); return }
+      if (!bestCompiled || bestY === null) { setHoverInfo(null); return }
 
-      const pts = sample1D(bestExpr, w.x - 0.001, w.x + 0.001, 3, extraVars)
-      const midPt = pts[1] ?? pts[0]
-      if (!midPt) { setHoverInfo(null); return }
-
+      const midPt = { x: w.x, y: bestY }
       const dx2 = 0.0001
-      const p1s = sample1D(bestExpr, w.x - dx2, w.x - dx2, 1, extraVars)
-      const p2s = sample1D(bestExpr, w.x + dx2, w.x + dx2, 1, extraVars)
-      const slope = (p1s[0] && p2s[0]) ? (p2s[0].y - p1s[0].y) / (2 * dx2) : 0
+      const yMinus = evalAt(bestCompiled, { x: w.x - dx2, ...extraVars })
+      const yPlus  = evalAt(bestCompiled, { x: w.x + dx2, ...extraVars })
+      const slope = (yMinus !== null && yPlus !== null && isFinite(yMinus) && isFinite(yPlus))
+        ? (yPlus - yMinus) / (2 * dx2)
+        : 0
       const angleDeg = (Math.atan(slope) * 180 / Math.PI)
 
       if (showTangentRef.current) {
@@ -1329,11 +1491,13 @@ export default function GraphCanvas2D({
     animProgressRefs.current = [1]
     const animate = () => {
       animRef.current = requestAnimationFrame(animate)
-      curveLinesRef.current.forEach(({ line }, i) => {
+      curveLinesRef.current.forEach((entry, i) => {
         const p = animProgressRefs.current[i] ?? 1
         if (p < 1) {
-          animProgressRefs.current[i] = Math.min(1, p + 0.03)
-          line.geometry.setDrawRange(0, Math.round(animProgressRefs.current[i] * N_POINTS))
+          animProgressRefs.current[i] = Math.min(1, p + 0.04)
+          const total = entry.vertCount ?? MAX_SEG_VERTS
+          const evenVerts = Math.floor((animProgressRefs.current[i] * total) / 2) * 2
+          entry.line.geometry.setDrawRange(0, evenVerts)
         }
       })
       renderer.render(scene, camera)
@@ -1420,15 +1584,15 @@ export default function GraphCanvas2D({
         curveLinesRef.current[i].line.material.color.set(cc[i % cc.length])
         curveLinesRef.current[i].expr = eq.expr
       } else {
-        const positions = new Float32Array(N_POINTS * 3)
+        const positions = new Float32Array(MAX_SEG_VERTS * 3)
         const geo = new THREE.BufferGeometry()
         const posAttr = new THREE.Float32BufferAttribute(positions, 3)
         posAttr.setUsage(THREE.DynamicDrawUsage)
         geo.setAttribute('position', posAttr)
         const mat = new THREE.LineBasicMaterial({ color: cc[i % cc.length], linewidth: 2 })
-        const line = new THREE.Line(geo, mat)
+        const line = new THREE.LineSegments(geo, mat)
         scene.add(line)
-        curveLinesRef.current[i] = { line, posAttr, expr: eq.expr }
+        curveLinesRef.current[i] = { line, posAttr, expr: eq.expr, vertCount: 0 }
         animProgressRefs.current[i] = 0
       }
 
@@ -1437,7 +1601,7 @@ export default function GraphCanvas2D({
         derivLinesRef.current[i].expr = eq.expr
         derivLinesRef.current[i].line.visible = showDerivative
       } else {
-        const positions = new Float32Array(N_POINTS * 3)
+        const positions = new Float32Array(MAX_SEG_VERTS * 3)
         const geo = new THREE.BufferGeometry()
         const posAttr = new THREE.Float32BufferAttribute(positions, 3)
         posAttr.setUsage(THREE.DynamicDrawUsage)
@@ -1445,7 +1609,7 @@ export default function GraphCanvas2D({
         const mat = new THREE.LineDashedMaterial({
           color: derivColor(), linewidth: 1.5, dashSize: 0.15, gapSize: 0.08, transparent: true, opacity: 0.75
         })
-        const line = new THREE.Line(geo, mat)
+        const line = new THREE.LineSegments(geo, mat)
         line.visible = showDerivative
         scene.add(line)
         derivLinesRef.current[i] = { line, posAttr, expr: eq.expr }

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { compileExpr, evalAt, sample1D, sample2DGrid } from '../lib/mathEval'
+import { compileExpr, evalAt, sample1D, sample1DSegments, sample2DGrid } from '../lib/mathEval'
 
 describe('mathEval', () => {
   describe('compileExpr & evalAt', () => {
@@ -171,6 +171,45 @@ describe('mathEval', () => {
       const grid = sample2DGrid('bad @ expression', -1, 1, -1, 1, 2)
       expect(grid.length).toBe(9)
       expect(Array.from(grid)).toEqual(new Array(9).fill(0))
+    })
+
+    it('preserves NaN for undefined domain points when preserveNaN is true', () => {
+      // Hemisphere sqrt(1 - x^2 - y^2): corner (-2, -2) is undefined
+      const grid = sample2DGrid('sqrt(1 - x^2 - y^2)', -2, 2, -2, 2, 4, {}, { preserveNaN: true })
+      expect(Number.isNaN(grid[0])).toBe(true) // (-2, -2)
+      // Center (0, 0) at index 12 should be 1
+      expect(grid[12]).toBeCloseTo(1, 5)
+    })
+  })
+
+  describe('sample1DSegments (discontinuities & asymptotes)', () => {
+    it('breaks segments cleanly across vertical asymptote in 1/x', () => {
+      const segs = sample1DSegments('1/x', -2, 2, 100, 8)
+      expect(segs.length).toBeGreaterThan(50)
+      // No segment should bridge across x = 0 with opposite-sign jump
+      const crossZero = segs.find(s => s.x1 < 0 && s.x2 > 0)
+      expect(crossZero).toBeUndefined()
+    })
+
+    it('breaks segments across domain gaps in sqrt(x^2 - 4)', () => {
+      const segs = sample1DSegments('sqrt(x^2 - 4)', -4, 4, 81, 8)
+      // Must NOT draw a fake segment connecting (-2, 0) to (+2, 0) across [-2, 2]
+      const fakeBridge = segs.find(s => s.x1 < -1 && s.x2 > 1)
+      expect(fakeBridge).toBeUndefined()
+    })
+
+    it('evaluates Greek symbols (theta, phi), abs bars, scientific notation, and adjacent coords', () => {
+      const c1 = compileExpr('sin(theta) + cos(phi)')
+      expect(c1).not.toBeNull()
+      expect(evalAt(c1, { theta: Math.PI / 2, phi: 0 })).toBeCloseTo(2, 5)
+
+      const c2 = compileExpr('|x^2 - 5| + 1e-3 * x')
+      expect(c2).not.toBeNull()
+      expect(evalAt(c2, { x: 1 })).toBeCloseTo(4.001, 5)
+
+      const c3 = compileExpr('2xy + (xy)^2')
+      expect(c3).not.toBeNull()
+      expect(evalAt(c3, { x: 2, y: 3 })).toBe(48) // 2*6 + 36
     })
   })
 })

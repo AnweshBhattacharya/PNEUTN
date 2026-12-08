@@ -105,10 +105,12 @@ function normaliseForEvaluation(exprStr) {
 function isAllowedSymbol(name) {
   // Single-letter variables retain support for graph parameter sliders, while
   // blocking math.js namespace names such as `import` and `createUnit`.
-  // Also allow single-letter identifiers with numeric subscripts (e.g., x1, a_0, c_1).
+  // Also allow single-letter identifiers with numeric subscripts (e.g., x1, a_0, c_1)
+  // and mathematical Greek symbols supported in the toolbar (theta, phi, tau, omega).
   return /^[a-zA-Z]$/.test(name) ||
          /^[a-zA-Z]_?\d+$/.test(name) ||
-         name === 'pi' || name === 'E' || name === 'e' || name === 'PI'
+         name === 'pi' || name === 'E' || name === 'e' || name === 'PI' ||
+         name === 'theta' || name === 'phi' || name === 'tau' || name === 'omega'
 }
 
 function validateNode(node) {
@@ -216,6 +218,67 @@ export function sample1D(exprStr, xMin, xMax, nPoints = 200, extraVars = {}) {
 }
 
 /**
+ * Sample a 1D function f(x) over [xMin, xMax] into continuous line segments,
+ * automatically breaking across domain gaps (NaN/null) and vertical asymptotes/poles.
+ *
+ * @param {string} exprStr
+ * @param {number} xMin
+ * @param {number} xMax
+ * @param {number} nPoints
+ * @param {number} ySpan     — visible vertical range height (yT - yB), used for asymptote detection
+ * @param {Object} extraVars
+ * @returns {Array<{ x1: number, y1: number, x2: number, y2: number }>}
+ */
+export function sample1DSegments(exprStr, xMin, xMax, nPoints = 600, ySpan = 10, extraVars = {}) {
+  const compiled = compileExpr(exprStr)
+  if (!compiled || nPoints < 2) return []
+
+  const step = (xMax - xMin) / (nPoints - 1)
+  const ys = new Float64Array(nPoints)
+  const xs = new Float64Array(nPoints)
+
+  for (let i = 0; i < nPoints; i++) {
+    const x = xMin + i * step
+    xs[i] = x
+    const y = evalAt(compiled, { x, ...extraVars })
+    ys[i] = y !== null ? y : NaN
+  }
+
+  const clampY = (val) => Math.max(-1000, Math.min(1000, val))
+  const jumpThreshold = Math.max(ySpan * 1.5, 16)
+  const hardBreak = Math.max(ySpan * 6, 80)
+  const segments = []
+
+  for (let i = 0; i < nPoints - 1; i++) {
+    const y0 = ys[i]
+    const y1 = ys[i + 1]
+    if (!Number.isFinite(y0) || !Number.isFinite(y1)) continue
+
+    const diff = Math.abs(y1 - y0)
+    if (diff > jumpThreshold) {
+      // Distinguish vertical asymptote / pole from genuine steep continuous curve
+      if (diff > hardBreak) continue
+      const xm = (xs[i] + xs[i + 1]) / 2
+      const ym = evalAt(compiled, { x: xm, ...extraVars })
+      if (ym === null) continue
+      // Opposite signs with jump larger than midpoint spike check -> pole crossing
+      if (y0 * y1 < 0 && (Math.abs(ym) > Math.max(Math.abs(y0), Math.abs(y1)) * 0.7 || diff > ySpan * 2.5)) {
+        continue
+      }
+    }
+
+    segments.push({
+      x1: xs[i],
+      y1: clampY(y0),
+      x2: xs[i + 1],
+      y2: clampY(y1),
+    })
+  }
+
+  return segments
+}
+
+/**
  * Sample a 2D surface f(x, y) over a grid.
  * Returns a flat Float32Array of z-values in row-major order (for Three.js).
  *
@@ -226,12 +289,15 @@ export function sample1D(exprStr, xMin, xMax, nPoints = 200, extraVars = {}) {
  * @param {number} yMax
  * @param {number} segments — grid segments per axis (segments+1 vertices per side)
  * @param {Object} extraVars
+ * @param {Object} options  — { preserveNaN?: boolean, zClamp?: number }
  * @returns {Float32Array}
  */
-export function sample2DGrid(exprStr, xMin, xMax, yMin, yMax, segments = 40, extraVars = {}) {
+export function sample2DGrid(exprStr, xMin, xMax, yMin, yMax, segments = 40, extraVars = {}, options = {}) {
+  const { preserveNaN = false, zClamp = 10 } = options
   const compiled = compileExpr(exprStr)
   const count = (segments + 1) * (segments + 1)
   const zValues = new Float32Array(count)
+  if (preserveNaN) zValues.fill(NaN)
 
   if (!compiled) return zValues
 
@@ -244,7 +310,11 @@ export function sample2DGrid(exprStr, xMin, xMax, yMin, yMax, segments = 40, ext
     for (let i = 0; i <= segments; i++) {
       const x = xMin + i * xStep
       const z = evalAt(compiled, { x, y, ...extraVars })
-      zValues[idx++] = z !== null ? Math.max(-10, Math.min(10, z)) : 0
+      if (z !== null) {
+        zValues[idx++] = Math.max(-zClamp, Math.min(zClamp, z))
+      } else {
+        zValues[idx++] = preserveNaN ? NaN : 0
+      }
     }
   }
 

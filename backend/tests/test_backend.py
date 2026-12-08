@@ -868,3 +868,32 @@ class TestSpecialSolve:
         assert body["operation_type"] == "inverse_laplace"
         assert "e" in body["result_latex"] or "exp" in body["result_latex"]
 
+
+class TestComplicatedExpressions:
+    def setup_method(self):
+        import app as app_module
+        self.handler = app_module.handler
+
+    def test_theta_and_phi_variables(self):
+        event = make_event("/solve", {
+            "expr": "sin(theta) + cos(phi) * theta^2",
+            "operation": "derivative",
+            "wrt": "theta",
+        })
+        status, body = parse_response(self.handler(event, None))
+        assert status == 200, body
+        assert "cos" in body["result_latex"] and "theta" in body["result_latex"]
+
+    def test_abs_bars_and_nth_root_and_scientific_notation(self):
+        import safe_parse
+        p1 = safe_parse.safe_parse("|x^2 - 1| + \\sqrt[3]{x + 1}")
+        assert "Abs" in str(p1)
+
+        p2 = safe_parse.safe_parse("1e-5 * x^3 + 2.5e-3 * x")
+        assert abs(float(p2.subs("x", 10)) - (1e-5 * 1000 + 2.5e-3 * 10)) < 1e-6
+
+        p3 = safe_parse.safe_parse("cos 2x + log10(x) + cbrt(x)")
+        assert "cos(2*x)" in str(p3)
+        assert "log(x)/log(10)" in str(p3)
+        assert "x**(1/3)" in str(p3)
+

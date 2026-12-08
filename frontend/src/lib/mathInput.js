@@ -43,6 +43,18 @@ export function normaliseMathExpression(value) {
   expression = expression.replace(/l\s*e\s*f\s*t\s*\(/gi, '(')
   expression = expression.replace(/r\s*i\s*g\s*h\s*t\s*\)/gi, ')')
 
+  // 3a. Convert LaTeX \frac{a}{b}, \sqrt[n]{x}, and absolute value bars BEFORE turning {} into ()
+  while (/\\frac\{([^{}]+)\}\{([^{}]+)\}/.test(expression)) {
+    expression = expression.replace(/\\frac\{([^{}]+)\}\{([^{}]+)\}/g, '(($1)/($2))')
+  }
+  while (/\\sqrt\[([^[\]]+)\]\{([^{}]+)\}/.test(expression)) {
+    expression = expression.replace(/\\sqrt\[([^[\]]+)\]\{([^{}]+)\}/g, '(($2)^(1/($1)))')
+  }
+  expression = expression.replace(/\\(?:left|right)\|/g, '|')
+  while (/\|([^|]+)\|/.test(expression)) {
+    expression = expression.replace(/\|([^|]+)\|/g, 'abs($1)')
+  }
+
   // 3b. Convert braces and brackets to parentheses
   expression = expression.replace(/[{[]/g, '(')
   expression = expression.replace(/[}\]]/g, ')')

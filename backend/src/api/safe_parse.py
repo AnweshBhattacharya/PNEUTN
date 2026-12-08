@@ -31,7 +31,7 @@ from sympy.parsing.sympy_parser import (
 # Variables the user is allowed to reference — all single ASCII letters
 # plus common multi-letter constants. Single letters cover free parameters
 # like a, b, c, k, n that appear naturally in user expressions.
-ALLOWED_SYMBOLS = set("abcdefghijklmnopqrstuvwxyz") | {"pi", "E", "I"}
+ALLOWED_SYMBOLS = set("abcdefghijklmnopqrstuvwxyz") | {"pi", "E", "I", "theta", "phi", "tau", "omega"}
 
 # Functions the user is allowed to call (by name as they appear post-parse)
 ALLOWED_FUNCTIONS = {
@@ -64,10 +64,14 @@ _SAFE_GLOBAL_DICT = {
     "Add": Add,
     "Mul": Mul,
     "Pow": Pow,
-    # Constants
+    # Constants & Greek symbols
     "pi": pi,
     "E": E,
     "I": I,
+    "theta": Symbol("theta"),
+    "phi": Symbol("phi"),
+    "tau": Symbol("tau"),
+    "omega": Symbol("omega"),
     # Allowed functions
     "sin": sin,   "cos": cos,   "tan": tan,
     "asin": asin, "acos": acos, "atan": atan,
@@ -130,9 +134,17 @@ def _normalize_characters(s: str) -> str:
     s = re.sub(r"√", "sqrt", s)
     s = re.sub(r"∞", "oo", s)
 
-    # 6. LaTeX fractions: \frac{a}{b} -> ((a)/(b))
+    # 6. LaTeX fractions and nth roots: \frac{a}{b} -> ((a)/(b)), \sqrt[n]{x} -> ((x)**(1/(n)))
     while re.search(r"\\frac\{([^{}]+)\}\{([^{}]+)\}", s):
         s = re.sub(r"\\frac\{([^{}]+)\}\{([^{}]+)\}", r"((\1)/(\2))", s)
+    while re.search(r"\\sqrt\[([^\[\]]+)\]\{([^{}]+)\}", s):
+        s = re.sub(r"\\sqrt\[([^\[\]]+)\]\{([^{}]+)\}", r"((\2)**(1/(\1)))", s)
+
+    # 6b. Absolute value bars: \left| ... \right| and |...| -> Abs(...)
+    s = re.sub(r"\\left\|", "|", s)
+    s = re.sub(r"\\right\|", "|", s)
+    while re.search(r"\|([^|]+)\|", s):
+        s = re.sub(r"\|([^|]+)\|", r"Abs(\1)", s)
 
     # 7. LaTeX residuals like \cdot, \times, \left, \right
     s = re.sub(r"\\(?:cdot|times)\b", "*", s)
@@ -196,8 +208,46 @@ def _preprocess(expr_string: str) -> str:
     #     e.g. "tan (x)" → "tan(x)",  "log (x)" → "log(x)"
     s = re.sub(rf"\b({func_names})\s+\(", r"\1(", s)
 
-    # 0e. Normalise ln(...) -> log(...)
+    # 0e. Normalise ln(...) -> log(...) and cbrt(...) -> (...)**Rational(1, 3)
     s = re.sub(r"\bln\s*\(", "log(", s)
+    for fn_name, base_val in (("log10", "10"), ("log2", "2")):
+        while True:
+            m = re.search(rf"\b{fn_name}\(", s)
+            if not m:
+                break
+            start_paren = m.end() - 1
+            depth, end_paren = 0, -1
+            for i in range(start_paren, len(s)):
+                if s[i] == "(":
+                    depth += 1
+                elif s[i] == ")":
+                    depth -= 1
+                    if depth == 0:
+                        end_paren = i
+                        break
+            if end_paren == -1:
+                break
+            inner = _preprocess(s[start_paren + 1:end_paren])
+            s = s[:m.start()] + f"log({inner}, {base_val})" + s[end_paren + 1:]
+
+    while True:
+        m = re.search(r"\bcbrt\(", s)
+        if not m:
+            break
+        start_paren = m.end() - 1
+        depth, end_paren = 0, -1
+        for i in range(start_paren, len(s)):
+            if s[i] == "(":
+                depth += 1
+            elif s[i] == ")":
+                depth -= 1
+                if depth == 0:
+                    end_paren = i
+                    break
+        if end_paren == -1:
+            break
+        inner = _preprocess(s[start_paren + 1:end_paren])
+        s = s[:m.start()] + f"(({inner})**Rational(1, 3))" + s[end_paren + 1:]
 
     # 1. Bracket-aware rewrite for log_base(...)
     while True:
@@ -261,11 +311,15 @@ def _preprocess(expr_string: str) -> str:
     s = re.sub(r"//", "/", s)
 
     # 4. Implicit multiplication enhancements
-    all_math_funcs = set(ALLOWED_FUNCTIONS) | {"log", "ln", "sqrt", "exp", "abs", "sign", "Abs"}
-    funcs_re = "|".join(sorted(all_math_funcs, key=len, reverse=True))
+    all_math_funcs = set(ALLOWED_FUNCTIONS) | {"log", "ln", "sqrt", "exp", "abs", "sign", "Abs", "Rational"}
+    funcs_re = "|".join(sorted(all_math_funcs - {"Rational"}, key=len, reverse=True))
 
-    # 4a. Number followed by letter: 2x -> 2*x
-    s = re.sub(r"(\d)\s*([a-zA-Z])", r"\1*\2", s)
+    # 4a. Number followed by letter (preserving scientific notation like 1e-5, 2.5e+4): 2x -> 2*x
+    s = re.sub(r"(\d)\s*(?!(?:[eE][+-]?\d+\b))([a-zA-Z])", r"\1*\2", s)
+
+    # 4a2. Adjacent coordinate variables: xy -> x*y, xyz -> x*y*z, yz -> y*z (safe: no function/constant contains xy/xz/yz)
+    s = re.sub(r"\b([xyz])([xyz])([xyz])\b", r"\1*\2*\3", s)
+    s = re.sub(r"\b([xyz])([xyz])\b", r"\1*\2", s)
 
     # 4b. Closing paren followed by opening paren: ) ( -> )*(
     s = re.sub(r"\)\s*\(", ")*(", s)
@@ -285,8 +339,12 @@ def _preprocess(expr_string: str) -> str:
         return f"{ident}*("
     s = re.sub(r"\b([a-zA-Z_][a-zA-Z0-9_]*)\s*\(", _repl_var_paren, s)
 
-    # 4f. Math function without parens: e.g. sin x -> sin(x), cos 2x -> cos(2x)
-    s = re.sub(rf"\b({funcs_re})\s+([0-9a-zA-Z]+)(?!\s*\()", r"\1(\2)", s)
+    # 4f. Math function without parens: e.g. sin x -> sin(x), cos 2x -> cos(2*x), sin x^2 -> sin(x^2)
+    s = re.sub(
+        rf"\b({funcs_re})\s+([0-9a-zA-Z]+(?:\*[0-9a-zA-Z]+|\^[0-9a-zA-Z]+|\*\*[0-9a-zA-Z]+)*)(?!\s*\()",
+        r"\1(\2)",
+        s,
+    )
 
     return s
 
