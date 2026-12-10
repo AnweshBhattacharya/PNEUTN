@@ -51,7 +51,11 @@ function normaliseForEvaluation(exprStr) {
   // 0b. Remove space before paren: "tan (x)" → "tan(x)"
   s = s.replace(/\b(log|ln|sin|cos|tan|sec|csc|cot|sinh|cosh|tanh|exp|sqrt|abs)\s+\(/g, '$1(')
 
-  // 1. Rewrite log_base(...) -> log(...) or log(..., base)
+  // 0c. Wrap simple terms after log_base with parens when no paren immediately follows
+  //     "log_e x" ? "log_e(x)", "log_a t" ? "log_a(t)", "log_10 x2" ? "log_10(x2)"
+  s = s.replace(/\blog_([a-zA-Z0-9]+)\s+([a-zA-Z_][a-zA-Z0-9_]*(?:\^[a-zA-Z0-9]+)?)/g, 'log_$1($2)')
+
+    // 1. Rewrite log_base(...) -> log(...) or log(..., base)
   while (true) {
     const m = s.match(/\blog_([a-zA-Z0-9]+)\(/)
     if (!m) break

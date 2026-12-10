@@ -31,7 +31,11 @@ from sympy.parsing.sympy_parser import (
 # Variables the user is allowed to reference — all single ASCII letters
 # plus common multi-letter constants. Single letters cover free parameters
 # like a, b, c, k, n that appear naturally in user expressions.
-ALLOWED_SYMBOLS = set("abcdefghijklmnopqrstuvwxyz") | {"pi", "E", "I", "theta", "phi", "tau", "omega"}
+ALLOWED_SYMBOLS = (
+    set("abcdefghijklmnopqrstuvwxyz") 
+    | {"pi", "E", "I", "theta", "phi", "tau", "omega"}
+    | {"log_e", "log_n"}  # Natural log base aliases as fallback if preprocessing fails
+)
 
 # Functions the user is allowed to call (by name as they appear post-parse)
 ALLOWED_FUNCTIONS = {
