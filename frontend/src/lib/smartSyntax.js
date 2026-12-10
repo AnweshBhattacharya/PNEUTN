@@ -15,30 +15,30 @@
 /** Completion rules: each rule has a trigger (what the user typed) and a completion. */
 const COMPLETION_RULES = [
   // Trig
-  { trigger: 'sin',  completion: 'sin()',  description: 'Sine function',         insertOffset: -1 },
-  { trigger: 'cos',  completion: 'cos()',  description: 'Cosine function',        insertOffset: -1 },
-  { trigger: 'tan',  completion: 'tan()',  description: 'Tangent function',       insertOffset: -1 },
-  { trigger: 'asin', completion: 'asin()', description: 'Inverse sine (arcsin)',  insertOffset: -1 },
-  { trigger: 'acos', completion: 'acos()', description: 'Inverse cosine (arccos)',insertOffset: -1 },
-  { trigger: 'atan', completion: 'atan()', description: 'Inverse tangent (arctan)',insertOffset: -1 },
-  { trigger: 'sinh', completion: 'sinh()', description: 'Hyperbolic sine',        insertOffset: -1 },
-  { trigger: 'cosh', completion: 'cosh()', description: 'Hyperbolic cosine',      insertOffset: -1 },
-  { trigger: 'tanh', completion: 'tanh()', description: 'Hyperbolic tangent',     insertOffset: -1 },
+  { trigger: 'sin', completion: 'sin()', description: 'Sine function', insertOffset: -1 },
+  { trigger: 'cos', completion: 'cos()', description: 'Cosine function', insertOffset: -1 },
+  { trigger: 'tan', completion: 'tan()', description: 'Tangent function', insertOffset: -1 },
+  { trigger: 'asin', completion: 'asin()', description: 'Inverse sine (arcsin)', insertOffset: -1 },
+  { trigger: 'acos', completion: 'acos()', description: 'Inverse cosine (arccos)', insertOffset: -1 },
+  { trigger: 'atan', completion: 'atan()', description: 'Inverse tangent (arctan)', insertOffset: -1 },
+  { trigger: 'sinh', completion: 'sinh()', description: 'Hyperbolic sine', insertOffset: -1 },
+  { trigger: 'cosh', completion: 'cosh()', description: 'Hyperbolic cosine', insertOffset: -1 },
+  { trigger: 'tanh', completion: 'tanh()', description: 'Hyperbolic tangent', insertOffset: -1 },
 
   // Exp / log / sqrt
-  { trigger: 'exp',  completion: 'exp()',  description: 'Exponential e^x',        insertOffset: -1 },
-  { trigger: 'log',  completion: 'log()',  description: 'Natural logarithm',       insertOffset: -1 },
-  { trigger: 'sqrt', completion: 'sqrt()', description: 'Square root',             insertOffset: -1 },
+  { trigger: 'exp', completion: 'exp()', description: 'Exponential e^x', insertOffset: -1 },
+  { trigger: 'log', completion: 'log()', description: 'Natural logarithm', insertOffset: -1 },
+  { trigger: 'sqrt', completion: 'sqrt()', description: 'Square root', insertOffset: -1 },
 
   // Integral / derivative shorthand (UI-only hints, not sent to backend)
-  { trigger: 'int',  completion: 'integrate()', description: 'Integrate expression', insertOffset: -1 },
-  { trigger: 'diff', completion: 'diff()',      description: 'Differentiate expression', insertOffset: -1 },
-  { trigger: 'der',  completion: 'diff()',      description: 'Differentiate expression', insertOffset: -1 },
+  { trigger: 'int', completion: 'integrate()', description: 'Integrate expression', insertOffset: -1 },
+  { trigger: 'diff', completion: 'diff()', description: 'Differentiate expression', insertOffset: -1 },
+  { trigger: 'der', completion: 'diff()', description: 'Differentiate expression', insertOffset: -1 },
 
   // Constants
-  { trigger: 'pi',   completion: 'pi',   description: 'π ≈ 3.14159',  insertOffset: 0 },
-  { trigger: 'inf',  completion: 'oo',   description: 'Infinity (∞)', insertOffset: 0 },
-  { trigger: 'e',    completion: 'exp(1)',description: "Euler's number e ≈ 2.718", insertOffset: 0 },
+  { trigger: 'pi', completion: 'pi', description: 'π ≈ 3.14159', insertOffset: 0 },
+  { trigger: 'inf', completion: 'oo', description: 'Infinity (∞)', insertOffset: 0 },
+  { trigger: 'e', completion: 'exp(1)', description: "Euler's number e ≈ 2.718", insertOffset: 0 },
 ]
 
 /**

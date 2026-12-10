@@ -5,8 +5,6 @@
 import React, { useState } from 'react'
 import katex from 'katex'
 import styles from './StepPanel.module.css'
-import { RULE_BREAKDOWNS, getStepTokens } from './ruleBreakdown'
-import FullScreenSolution from './FullScreenSolution'
 
 // Color palette for each calculus rule type
 const RULE_COLORS = {
